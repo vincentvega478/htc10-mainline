@@ -1,0 +1,77 @@
+#!/bin/busybox sh
+# HTC 10, Linux 6.19 test 3: memory-only system with Wi-Fi, SSH (port 2222, keys only) and the Claude CLI. The phone's storage is not opened.
+# Light: amber = started, green blinking = connecting to Wi-Fi, green = SSH is ready, amber blinking = Wi-Fi failed.
+# Restarts by itself after 15 minutes with nobody logged in, or if it hangs. "touch /run/stay" keeps it running.
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/root
+/bin/busybox --install -s /bin 2>/dev/null; /bin/busybox-extras --install -s /bin 2>/dev/null
+mkdir -p /proc /sys /dev /run /tmp /config /var/run /var/log /root; chmod 1777 /tmp
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts /dev/shm; mount -t devpts devpts /dev/pts; mount -t tmpfs shm /dev/shm; mount -t tmpfs -o mode=755 run /run
+exec </dev/null >/run/init.log 2>&1
+say() { echo "<5>htc10: $*" > /dev/kmsg; }
+led() { for l in green amber; do d=/sys/class/leds/$l:status; [ -d $d ] || continue
+  echo none > $d/trigger; if [ $l = "$1" ]; then if [ "$2" = blink ]; then echo timer > $d/trigger; echo 250 > $d/delay_on; echo 250 > $d/delay_off; else echo 120 > $d/brightness; fi; else echo 0 > $d/brightness; fi; done; }
+say "Linux $(uname -r) started, init is running"; led amber; hostname htc10-test
+n=0; while [ ! -e /dev/watchdog ] && [ $n -lt 5 ]; do sleep 1; n=$((n+1)); done
+[ -e /dev/watchdog ] && watchdog -t 5 -T 30 /dev/watchdog && say "watchdog on"
+(n=0; t=0; while [ $n -lt 900 ]; do sleep 10; n=$((n+10)); t=$((t+10)); [ $((t%60)) = 0 ] && say "alive ${t}s, temp $(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1)"
+  [ "$(pidof dropbear | wc -w)" -gt 1 ] && n=0; [ -e /run/stay ] && exit; done; say "nobody logged in, restarting"; sleep 1; reboot -f) &
+[ -s /etc/build-date ] && [ "$(date +%Y)" -lt 2026 ] && date -u -s "$(cat /etc/build-date)" >/dev/null
+say "clock $(date -u "+%F %T"), private files: $(ls /etc/wpa.conf /etc/dropbear/host.key /root/.claude-pass /var/lib/tailscale/tailscaled.state 2>/dev/null | wc -l) of 4"
+say "cores $(grep -c ^processor /proc/cpuinfo), memory $(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo) MB"
+ifconfig lo 127.0.0.1 up
+
+usb() { # network over the cable, as before
+  mount -t configfs none /config; g=/config/usb_gadget/g1; mkdir -p $g && cd $g || return
+  echo 0x18d1 > idVendor; echo 0xd001 > idProduct; mkdir -p strings/0x409 configs/c.1/strings/0x409 functions/ncm.usb0 functions/acm.gs0
+  echo HTC > strings/0x409/manufacturer; echo HTC10-linux-6.19 > strings/0x409/product; echo boottest > strings/0x409/serialnumber
+  echo test > configs/c.1/strings/0x409/configuration; echo 02:10:10:00:00:01 > functions/ncm.usb0/dev_addr; echo 02:10:10:00:00:02 > functions/ncm.usb0/host_addr
+  ln -s functions/ncm.usb0 configs/c.1/; ln -s functions/acm.gs0 configs/c.1/; u=$(ls /sys/class/udc | head -n 1); cd /
+  [ -n "$u" ] && echo $u > $g/UDC || { say "USB did not start"; return; }
+  ifconfig usb0 172.16.42.1 netmask 255.255.255.0 up; printf 'start 172.16.42.2\nend 172.16.42.2\ninterface usb0\nlease_file /run/leases\noption subnet 255.255.255.0\n' > /run/udhcpd.conf
+  : > /run/leases; udhcpd /run/udhcpd.conf; telnetd -b 172.16.42.1 -l /bin/sh; say "USB ready, address server: $(pidof udhcpd >/dev/null && echo on || echo MISSING), shell: $(pidof telnetd >/dev/null && echo on || echo MISSING)"
+  (while :; do setsid sh -c 'exec sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1'; sleep 2; done) &
+}
+usb
+
+# Missing firmware files must fail at once: otherwise the kernel waits 60 s for each one and Wi-Fi comes up too late (test 3, first try).
+echo 1 > /proc/sys/kernel/firmware_config/ignore_sysfs_fallback; say "firmware waiting off: $(cat /proc/sys/kernel/firmware_config/ignore_sysfs_fallback)"
+mod() { say "loading $*"; modprobe "$@" && say "loaded $1" || say "could not load $1"; }
+wifi() {
+  led green blink; mod cfg80211
+  mod brcmfmac feature_disable=0x82000 # HTC's firmware offers to do the WPA handshake (and SAE) itself but never reports it done: leave it to wpa_supplicant
+  mod phy-qcom-qmp-pcie-msm8996
+  n=0; while [ ! -d /sys/class/net/wlan0 ] && [ $n -lt 40 ]; do sleep 1; n=$((n+1)); done
+  say "PCI: $(for d in /sys/bus/pci/devices/*; do echo "$(cat $d/vendor):$(cat $d/device)"; done 2>/dev/null | tr '\n' ' ')"
+  [ -d /sys/class/net/wlan0 ] || { say "no Wi-Fi device"; return 1; }
+  say "Wi-Fi device is there"
+  a=$(sed -n 's/^macaddr=//p' /lib/firmware/brcm/brcmfmac4359c-pcie.txt 2>/dev/null) # the driver ignores this line; set it here so the router gives the usual address
+  [ -n "$a" ] && { ifconfig wlan0 hw ether $a && say "usual Wi-Fi hardware address set" || say "could not set the usual Wi-Fi hardware address"; }
+  ifconfig wlan0 up
+  wpa_supplicant -B -D nl80211 -i wlan0 -c /etc/wpa.conf >/run/wpa.log 2>&1; say "wpa_supplicant returned $?"
+  n=0; while [ $n -lt 45 ]; do s=$(wpa_cli -p /run/wpa -i wlan0 status 2>/dev/null | sed -n 's/^wpa_state=//p'); [ "$s" = COMPLETED ] && break; sleep 1; n=$((n+1)); done
+  say "Wi-Fi state: $s after ${n}s"; [ "$s" = COMPLETED ] || return 1
+  udhcpc -i wlan0 -b -t 10 -s /etc/udhcpc.script -p /run/udhcpc.pid >/run/udhcpc.log 2>&1
+  n=0; while [ ! -e /run/ip ] && [ $n -lt 30 ]; do sleep 1; n=$((n+1)); done; [ -e /run/ip ] || { say "no address"; return 1; }
+  say "address $(cat /run/ip)"
+}
+dropbear -s -E -p 2222 -r /etc/dropbear/host.key -P /run/dropbear.pid 2>/run/dropbear.log && say "SSH is ready on port 2222" # before Wi-Fi, so it also works over USB
+if wifi; then
+  led green
+  timeout 8 ntpd -n -q -p pool.ntp.org >/dev/null 2>&1 || web-clock # some networks block the time service
+  say "clock $(date -u '+%F %T')"
+  tailscale-run >/run/tailscale-run.log 2>&1 & # in the background, right away: the way in when the phone is not at home
+  W=1
+else led amber blink; fi
+# From here on graphics parts are switched on. First wait for the way in from outside, so a problem can be seen (test 10).
+n=0; while [ -n "$W" ] && [ $n -lt 60 ] && ! grep -q '^connected' /run/ts.status 2>/dev/null; do sleep 1; n=$((n+1)); done; say "waited ${n}s for Tailscale: $(cat /run/ts.status 2>/dev/null)"; sleep 2
+# The screen comes after Wi-Fi and SSH: if it ever crashes, the log shows it and SSH was already up. /run/screen.log has the steps.
+# Kernel messages go to hidden console 8: drawing them on the big screen is slow and held everything up (test 6).
+: > /dev/tty8; setlogcons 8 && say "kernel messages go to console 8" || say "could not move the kernel messages"
+FAST=1 screen-on >/run/screen.log 2>&1 && { say "screen is on"; screen-status >/dev/null 2>&1 & } || say "screen did not start"
+mod rmi_i2c; sleep 1; t=$(grep -h Synaptics /sys/class/input/input*/name 2>/dev/null); say "touch: ${t:-NOT FOUND}"
+# Nura from the internal storage, only if it was put there (since test 13).
+nura-boot >/run/nura-boot-first.log 2>&1 &
+# The big download comes last, so nothing waits for it.
+[ -n "$W" ] && { claude-get >/run/claude-get.log 2>&1; say "Claude CLI: $(tail -n 1 /run/claude-get.log)"; }
+while :; do sleep 3600; done

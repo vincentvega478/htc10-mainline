@@ -1,0 +1,12 @@
+#!/bin/sh
+# Power up the graphics chip for the first time, step by step, with every step in the kernel log. gpu-on = look only; gpu-on go = switch on.
+say() { echo "<5>htc10: graphics: $*" > /dev/kmsg; echo "$*"; }
+mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug
+rd() { dd if=/sys/kernel/debug/regmap/$1/registers bs=9 skip=$(($2)) count=1 2>/dev/null | cut -d' ' -f2; }
+mv() { v=$(rd $1 $(($2+0x41))); echo "$((80+5*0x$v)) mV, enable $(rd $1 $(($2+0x46))), status $(rd $1 $(($2+8)))"; }
+rails() { say "memory rail: $(mv 0-01 0x1700)"; say "graphics rail: $(mv 0-03 0x1700)"; }
+rails; D=/sys/bus/platform/devices/b00000.gpu; say "driver: $(basename $(readlink $D/driver)), speeds: $(cat $D/devfreq/*/available_frequencies 2>/dev/null)"
+[ "$1" = go ] || exit 0
+a=$(rd 0-01 0x1741); g=$(rd 0-03 0x1741); r="$(rd 0-01 0x1740)$(rd 0-03 0x1740)"
+[ "$r" = 0000 ] && [ -n "$a" ] && [ -n "$g" ] && [ $((0x$a)) -ge $((0x$g)) ] || { say "memory rail is lower than the graphics rail (or not readable, ranges $r): stopped"; exit 1; }
+say "switching on now"; sync; sleep 1; gpu-test > /run/gpu-test.log 2>&1; r=$?; while read l; do say "$l"; done < /run/gpu-test.log; rails; say "finished, result $r"; exit $r

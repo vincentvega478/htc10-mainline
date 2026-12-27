@@ -1,0 +1,29 @@
+#!/usr/bin/python3
+# The trial runs Phosh without GNOME's session programs, so nothing wakes the screen again after the power button switched it off.
+# This does: power button pressed while the screen is off -> ask Phosh to wake it.
+import glob,os,struct,subprocess,time
+D='/sys/class/drm/card0-DSI-1/dpms'
+f=[os.open('/dev/input/'+n.split('/')[4],os.O_RDONLY) for n in glob.glob('/sys/class/input/event*/device/name') if 'pwrkey' in open(n).read()][0]
+B=glob.glob('/sys/class/backlight/*/brightness')[0]
+P=B.replace('brightness','bl_power')
+level=lambda: int(open(B).read())
+def light(v):
+    try: open(B,'w').write(str(v))
+    except OSError: pass
+off=lambda: open(D).read().strip()!='On'
+while True:
+    b=os.read(f,24*16)
+    for i in range(0,len(b)-23,24):
+        t,c,v=struct.unpack('qqHHi',b[i:i+24])[2:]
+        if (t,c,v)==(1,116,1) and off():
+            # Keep the light off until the panel shows a steady picture, then fade it in: no jerk.
+            want=level() or 1000; light(0)
+            for n in range(5): # once is normally enough
+                subprocess.run(['dbus-send','--session','--print-reply','--dest=org.gnome.ScreenSaver','/org/gnome/ScreenSaver','org.gnome.ScreenSaver.SetActive','boolean:false'],timeout=5,stdout=subprocess.DEVNULL)
+                e=time.time()+.7
+                while off() and time.time()<e: time.sleep(.01)
+                if not off(): break
+            e=time.time()+1.5 # 'dpms' says On as soon as switching begins; the light's own switch comes last
+            while open(P).read().strip()!='0' and time.time()<e: time.sleep(.004)
+            time.sleep(.09)
+            for n in range(1,13): light(max(1,int(want*(n/12)**2))); time.sleep(.013)

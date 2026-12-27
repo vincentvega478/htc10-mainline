@@ -1,0 +1,30 @@
+#!/bin/sh
+# Modem processor for GPS on test 14. Log: /run/modem.log. Not started by nura-start yet: run it by hand.
+# ONLY ONCE per phone start: the modem talks directly to the sound and sensor processors, and when it is started a second time both
+# crash with it (2026-12-26: sound, microphones and home button gone until the phone was restarted). So its automatic restart is off.
+# The modem's storage is never written: the helper (our rmtfs, -r) reads copies in efs/ and keeps changes in memory.
+# If the phone crashes while this runs, the mark "starting" stays and the modem is left off next time. A file "off" switches it off for good.
+H=/nura/htc10/modem; S=/nura/htc10/sound; P=/sys/bus/platform/devices/2080000.remoteproc
+exec >>/run/modem.log 2>&1; say() { echo "$(date +%T) $*"; echo "htc10: modem: $*" > /dev/kmsg; }
+[ "$(uname -r)" = 6.19.5-htc10-test14 ] || { say "these modules are for test 14 only"; exit 1; }
+[ -e $H/off ] && exit
+[ -e /run/modem-tried ] && { say "was already started since the phone started: not a second time"; exit 1; }
+[ -e $H/starting ] && { say "left off: the last start did not finish ($(cat $H/starting))"; exit 1; }
+[ -s $H/efs/modem_fs1 ] && [ -s $H/efs/rfg_0 ] || { say "the copies of the modem's storage are missing"; exit 1; }
+# After sound, home button, cameras and sensors have finished starting (their marks are gone); at most 200 s.
+i=0; while ls /nura/htc10/*/starting >/dev/null 2>&1 && [ $i -lt 200 ]; do sleep 1; i=$((i+1)); done
+date > $H/starting; sync
+mkdir -p /lib/firmware/htc10; for f in $H/fw/*; do ln -sf $f /lib/firmware/htc10/${f##*/}; done; ln -sf $H/ko/htc10-modem.dtbo /lib/firmware/htc10-modem.dtbo
+# htcsmem first: it also tells the modem not to write its own log anywhere.
+for m in htcsmem rmtfs_mem qcom_q6v5_mss; do [ -d /sys/module/$m ] || insmod $H/ko/$m.ko || { say "$m failed"; exit 1; }; done
+[ -e $P/driver ] || insmod $S/ko/dtlive.ko overlay=htc10-modem.dtbo 2>/dev/null; sleep 0.5
+R=; for r in /sys/class/remoteproc/*; do [ "$(cat $r/name)" = 2080000.remoteproc ] && R=$r; done; [ -n "$R" ] || { say "wiring failed"; exit 1; }
+# None of the three may restart by itself: a restarting sensor processor resets the whole phone (2026-12-26 05:43).
+for r in /sys/class/remoteproc/*; do echo disabled > $r/recovery; [ "$(cat $r/recovery)" = disabled ] || { say "automatic restart cannot be switched off"; exit 1; }; done
+pidof rmtfs >/dev/null || setsid chroot /nura /htc10/modem/rmtfs -r -o /htc10/modem/efs -v >/run/rmtfs.log 2>&1 </dev/null &
+pidof tqftpserv >/dev/null || setsid chroot /nura /usr/bin/tqftpserv >/run/tqftpserv.log 2>&1 </dev/null &
+sleep 1; pidof rmtfs >/dev/null || { say "the storage helper does not run"; exit 1; }
+touch /run/modem-tried; echo start > $R/state || { say "the modem was refused"; exit 1; }
+i=0; while [ $i -lt 20 ] && [ "$(cat $R/state)" = running ]; do sleep 0.5; i=$((i+1)); done
+[ "$(cat $R/state)" = running ] && say "runs" || say "stopped by itself: $(cat $R/state)"
+sleep 10; rm -f $H/starting; sync

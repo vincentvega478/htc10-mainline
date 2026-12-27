@@ -1,0 +1,5 @@
+// Nura on the HTC 10 has no proper login session, so the usual rule (active session) never fits: allow its one user to read the sensors.
+polkit.addRule(function(action, subject) {
+    if (action.id === "net.hadess.SensorProxy.claim-sensor" && subject.user === "user")
+        return polkit.Result.YES;
+});

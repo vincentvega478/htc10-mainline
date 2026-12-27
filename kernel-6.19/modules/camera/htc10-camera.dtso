@@ -1,0 +1,125 @@
+/dts-v1/;
+/plugin/;
+/*
+ * Both cameras for the running test 14. Numbers are the phandles of its board file: 0x25 camera clocks (mmcc),
+ * 0x31 supply l2, 0x34 pins, 0x44 pm8994 pins, 0x47 pmi8994 pins. Children are added in reverse order.
+ */
+/ {
+	fragment@0 {
+		target-path = "/soc@0/pinctrl@1010000";
+		__overlay__ {
+			/* HTC: pulled up inside the chip, weak drive. */
+			cam_i2c0: cam-i2c0-state { pins = "gpio17", "gpio18"; function = "cci_i2c"; drive-strength = <2>; bias-pull-up; };
+			cam_i2c1: cam-i2c1-state { pins = "gpio19", "gpio20"; function = "cci_i2c"; drive-strength = <2>; bias-pull-up; };
+			cam_back: cam-back-state {
+				mclk-pins { pins = "gpio13"; function = "cam_mclk"; drive-strength = <8>; bias-disable; };
+				ctl-pins { pins = "gpio93", "gpio49"; function = "gpio"; drive-strength = <2>; bias-disable; };
+			};
+			cam_front: cam-front-state {
+				mclk-pins { pins = "gpio14"; function = "cam_mclk"; drive-strength = <8>; bias-disable; };
+				ctl-pins { pins = "gpio23"; function = "gpio"; drive-strength = <2>; bias-disable; };
+			};
+		};
+	};
+	fragment@1 {
+		target-path = "/soc@0/spmi@400f000/pmic@0/gpio@c000";
+		__overlay__ {
+			back_pm: cam-back-pm-state { pins = "gpio9"; function = "normal"; bias-disable; power-source = <2>; };
+			front_pm: cam-front-pm-state { pins = "gpio5", "gpio7", "gpio14"; function = "normal"; bias-disable; power-source = <2>; };
+		};
+	};
+	fragment@2 {
+		target-path = "/soc@0/spmi@400f000/pmic@2/gpio@c000";
+		__overlay__ {
+			back_pmi: cam-back-pmi-state { pins = "gpio2"; function = "normal"; bias-disable; power-source = <2>; };
+			front_pmi: cam-front-pmi-state { pins = "gpio8"; function = "normal"; bias-disable; power-source = <2>; };
+		};
+	};
+	fragment@3 {
+		target-path = "/soc@0";
+		__overlay__ {
+			htc-camera-power {
+				compatible = "htc,pme-camera-power";
+				regulators {
+					compatible = "qcom,rpm-pm8994-regulators";
+					cam_l3: l3 { regulator-name = "cam_core_1v2"; regulator-min-microvolt = <1200000>; regulator-max-microvolt = <1200000>;
+						regulator-allow-set-load; regulator-system-load = <212000>; };
+					cam_l10: l10 { regulator-name = "cam_analog_2v8"; regulator-min-microvolt = <2800000>; regulator-max-microvolt = <2800000>;
+						regulator-allow-set-load; regulator-system-load = <91000>; };
+					/* The bootloader leaves this one on, HTC too. */
+					cam_l14: l14 { regulator-name = "cam_io_1v8"; regulator-min-microvolt = <1800000>; regulator-max-microvolt = <1800000>;
+						regulator-allow-set-load; regulator-system-load = <17000>; regulator-always-on; };
+					cam_l17: l17 { regulator-name = "cam_front_2v85"; regulator-min-microvolt = <2850000>; regulator-max-microvolt = <2850000>;
+						regulator-allow-set-load; regulator-system-load = <230000>; };
+				};
+			};
+		};
+	};
+	fragment@4 {
+		target-path = "/soc@0/cci@a0c000/i2c-bus@0";
+		__overlay__ {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			camera@1a {
+				compatible = "htc,pme-imx377";
+				reg = <0x1a>;
+				clocks = <0x25 134>;
+				early-gpios = <0x47 2 0>, <0x44 9 0>;	/* 2.8 V driver, lens motor */
+				late-gpios = <0x34 49 0>;
+				reset-gpios = <0x34 93 1>;
+				vdig-supply = <&cam_l3>;
+				vio-supply = <&cam_l14>;
+				vana-supply = <&cam_l10>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&cam_back>, <&back_pm>, <&back_pmi>;
+				orientation = <1>;
+				rotation = <270>;	/* counts counter-clockwise, HTC's 90 counts clockwise */
+				port { back_out: endpoint { data-lanes = <1 2 3 4>; remote-endpoint = <&back_in>; }; };
+			};
+		};
+	};
+	fragment@5 {
+		target-path = "/soc@0/cci@a0c000/i2c-bus@1";
+		__overlay__ {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			camera@35 {
+				compatible = "htc,pme-s5k4e6";
+				reg = <0x35>;
+				clocks = <0x25 135>;
+				address-gpios = <0x44 5 0>;
+				early-gpios = <0x44 7 0>;
+				late-gpios = <0x44 14 0>, <0x47 8 0>;	/* 2.8 V, then 1.2 V */
+				reset-gpios = <0x34 23 1>;
+				vaf-supply = <&cam_l17>;
+				vio-supply = <&cam_l14>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&cam_front>, <&front_pm>, <&front_pmi>;
+				orientation = <0>;
+				rotation = <90>;
+				port { front_out: endpoint { data-lanes = <1 2>; remote-endpoint = <&front_in>; }; };
+			};
+		};
+	};
+	fragment@6 {
+		target-path = "/soc@0/iommu@da0000";
+		__overlay__ { status = "okay"; };
+	};
+	fragment@7 {
+		target-path = "/soc@0/camss@a34000/ports";
+		__overlay__ {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			port@0 { reg = <0>; back_in: endpoint { clock-lanes = <7>; data-lanes = <0 1 2 3>; remote-endpoint = <&back_out>; }; };
+			port@1 { reg = <1>; front_in: endpoint { clock-lanes = <7>; data-lanes = <0 1>; remote-endpoint = <&front_out>; }; };
+		};
+	};
+	fragment@8 {
+		target-path = "/soc@0/camss@a34000";
+		__overlay__ { vdda-supply = <0x31>; status = "okay"; };
+	};
+	fragment@9 {
+		target-path = "/soc@0/cci@a0c000";
+		__overlay__ { pinctrl-0 = <&cam_i2c0>, <&cam_i2c1>; status = "okay"; };
+	};
+};

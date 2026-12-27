@@ -1,0 +1,1 @@
+alpine-base phosh phoc phosh-keyboard elogind polkit-elogind eudev mesa-dri-gallium mesa-egl mesa-gles mesa-gbm dbus dbus-x11 font-dejavu gnome-calculator gnome-console seatd grim wlr-randr libinput phosh-wallpapers nura-artwork-wallpapers nura-artwork-icons postmarketos-release !postmarketos-base

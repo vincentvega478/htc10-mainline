@@ -1,0 +1,87 @@
+#!/bin/busybox sh
+# HTC 10: start of Nura, the main system (start area p59 since main 1). Everything that can change lives on p63 in /nura/htc10; this only gets that far.
+# Order: SSH, screen, then Nura and Wi-Fi at the same time. Light: amber = started, off = Nura is up, amber blinking = Nura is left off (see nura-boot).
+# The rescue system (HTC's kernel, Alpine) is in recovery: Volume Down + Power, BOOT TO RECOVERY MODE.
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/root
+/bin/busybox --install -s /bin 2>/dev/null; /bin/busybox-extras --install -s /bin 2>/dev/null
+mkdir -p /proc /sys /dev /run /tmp /config /var/run /var/log /root; chmod 1777 /tmp
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts /dev/shm; mount -t devpts devpts /dev/pts; mount -t tmpfs shm /dev/shm; mount -t tmpfs -o mode=755 run /run
+exec </dev/null >/run/init.log 2>&1
+say() { echo "<5>htc10: $*" > /dev/kmsg; }
+led() { for l in green amber; do d=/sys/class/leds/$l:status; [ -d $d ] || continue
+  echo none > $d/trigger; if [ $l = "$1" ]; then if [ "$2" = blink ]; then echo timer > $d/trigger; echo 250 > $d/delay_on; echo 250 > $d/delay_off; else echo 120 > $d/brightness; fi; else echo 0 > $d/brightness; fi; done; }
+say "Linux $(uname -r) started, init is running"; led amber; hostname nura
+n=0; while [ ! -e /dev/watchdog ] && [ $n -lt 5 ]; do sleep 1; n=$((n+1)); done
+[ -e /dev/watchdog ] && watchdog -t 5 -T 30 /dev/watchdog && say "watchdog on"
+touch /run/stay # nothing here restarts by itself any more, except after a kernel crash or a hang (watchdog)
+down() { # "reboot", "poweroff" or the power menu: programs tell process 1 with a signal, this stops Nura cleanly first
+  trap '' TERM USR1 USR2; say "going down: $1"
+  for p in /run/wifi-nura.pid /run/logkeep.pid; do [ -s $p ] && kill $(cat $p) 2>/dev/null; done
+  rm -f /nura/htc10/start-count # asked for, so not a failed start
+  [ -x /nura/htc10/before-down ] && timeout 10 sh /nura/htc10/before-down $1 >/dev/null 2>&1
+  [ -e /nura/htc10/nura-stop ] && { cp /nura/htc10/nura-stop /run/nura-stop; timeout 15 sh /run/nura-stop >/dev/null 2>&1; }
+  sync; for m in $(awk '$2 ~ "^/nura"{print $2}' /proc/mounts | sort -r); do umount $m 2>/dev/null; done
+  grep -q " /nura " /proc/mounts && { mount -o remount,ro /nura 2>/dev/null && say "p63 is read-only now" || say "p63 is still in use"; } || say "p63 is closed"
+  sync; sleep 1; $1 -f; sleep 5; reboot -f
+}
+trap 'down reboot' TERM; trap 'down poweroff' USR1 USR2
+[ -s /etc/build-date ] && [ "$(date +%Y)" -lt 2026 ] && date -u -s "$(cat /etc/build-date)" >/dev/null
+say "clock $(date -u "+%F %T"), private files: $(ls /etc/wpa.conf /etc/dropbear/host.key /root/.claude-pass /var/lib/tailscale/tailscaled.state 2>/dev/null | wc -l) of 4"
+say "cores $(grep -c ^processor /proc/cpuinfo), memory $(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo) MB"
+ifconfig lo 127.0.0.1 up
+
+usb() { # network over the cable, as before
+  mount -t configfs none /config; g=/config/usb_gadget/g1; mkdir -p $g && cd $g || return
+  echo 0x18d1 > idVendor; echo 0xd001 > idProduct; mkdir -p strings/0x409 configs/c.1/strings/0x409 functions/ncm.usb0 functions/acm.gs0
+  echo HTC > strings/0x409/manufacturer; echo HTC10-linux-6.19 > strings/0x409/product; echo boottest > strings/0x409/serialnumber
+  echo test > configs/c.1/strings/0x409/configuration; echo 02:10:10:00:00:01 > functions/ncm.usb0/dev_addr; echo 02:10:10:00:00:02 > functions/ncm.usb0/host_addr
+  ln -s functions/ncm.usb0 configs/c.1/; ln -s functions/acm.gs0 configs/c.1/; u=$(ls /sys/class/udc | head -n 1); cd /
+  [ -n "$u" ] && echo $u > $g/UDC || { say "USB did not start"; return; }
+  ifconfig usb0 172.16.42.1 netmask 255.255.255.0 up; printf 'start 172.16.42.2\nend 172.16.42.2\ninterface usb0\nlease_file /run/leases\noption subnet 255.255.255.0\n' > /run/udhcpd.conf
+  : > /run/leases; udhcpd /run/udhcpd.conf; telnetd -b 172.16.42.1 -l /bin/sh; say "USB ready, address server: $(pidof udhcpd >/dev/null && echo on || echo MISSING), shell: $(pidof telnetd >/dev/null && echo on || echo MISSING)"
+  (while :; do setsid sh -c 'exec sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1'; sleep 2; done) &
+}
+usb
+
+# Missing firmware files must fail at once: otherwise the kernel waits 60 s for each one and Wi-Fi comes up too late (test 3, first try).
+echo 1 > /proc/sys/kernel/firmware_config/ignore_sysfs_fallback; say "firmware waiting off: $(cat /proc/sys/kernel/firmware_config/ignore_sysfs_fallback)"
+mod() { say "loading $*"; modprobe "$@" && say "loaded $1" || say "could not load $1"; }
+wifi() {
+  mod cfg80211
+  mod brcmfmac feature_disable=0x82000 # HTC's firmware offers to do the WPA handshake (and SAE) itself but never reports it done: leave it to wpa_supplicant
+  mod phy-qcom-qmp-pcie-msm8996
+  n=0; while [ ! -d /sys/class/net/wlan0 ] && [ $n -lt 40 ]; do sleep 1; n=$((n+1)); done
+  say "PCI: $(for d in /sys/bus/pci/devices/*; do echo "$(cat $d/vendor):$(cat $d/device)"; done 2>/dev/null | tr '\n' ' ')"
+  [ -d /sys/class/net/wlan0 ] || { say "no Wi-Fi device"; return 1; }
+  say "Wi-Fi device is there"
+  a=$(sed -n 's/^macaddr=//p' /lib/firmware/brcm/brcmfmac4359c-pcie.txt 2>/dev/null) # the driver ignores this line; set it here so the router gives the usual address
+  [ -n "$a" ] && { ifconfig wlan0 hw ether $a && say "usual Wi-Fi hardware address set" || say "could not set the usual Wi-Fi hardware address"; }
+  ifconfig wlan0 up
+  # The list with the networks added in Settings, if Nura's storage has one (made by wifi-export); else the one in this image.
+  w=0; while [ ! -d /nura/htc10 ] && [ $w -lt 8 ]; do sleep 1; w=$((w+1)); done; c=/etc/wpa.conf; [ -s /nura/htc10/wifi/known.conf ] && c=/nura/htc10/wifi/known.conf
+  wpa_supplicant -B -D nl80211 -i wlan0 -c $c >/run/wpa.log 2>&1 || { c=/etc/wpa.conf; wpa_supplicant -B -D nl80211 -i wlan0 -c $c >/run/wpa.log 2>&1; }; say "wpa_supplicant returned $?, list $c with $(grep -c "ssid=" $c) networks"
+  n=0; while [ $n -lt 20 ]; do s=$(wpa_cli -p /run/wpa -i wlan0 status 2>/dev/null | sed -n 's/^wpa_state=//p'); [ "$s" = COMPLETED ] && break; sleep 1; n=$((n+1)); done
+  say "Wi-Fi state: $s after ${n}s"; [ "$s" = COMPLETED ] || return 1
+  udhcpc -i wlan0 -b -t 10 -s /etc/udhcpc.script -p /run/udhcpc.pid >/run/udhcpc.log 2>&1
+  n=0; while [ ! -e /run/ip ] && [ $n -lt 30 ]; do sleep 1; n=$((n+1)); done; [ -e /run/ip ] || { say "no address"; return 1; }
+  say "address $(cat /run/ip)"
+}
+dropbear -s -E -p 2222 -r /etc/dropbear/host.key -P /run/dropbear.pid 2>/run/dropbear.log && say "SSH is ready on port 2222" # before Wi-Fi, so it also works over USB
+network() {
+  touch /run/wifi-starting
+  if wifi; then
+    timeout 8 ntpd -n -q -p pool.ntp.org >/dev/null 2>&1 || web-clock # some networks block the time service
+    say "clock $(date -u '+%F %T')"; rm -f /run/wifi-starting
+    tailscale-run >/run/tailscale-run.log 2>&1 & # otherwise wifi-nura starts it as soon as there is a connection
+  else say "Wi-Fi: not connected from here"; rm -f /run/wifi-starting; fi
+}
+# Kernel messages go to hidden console 8: drawing them on the big screen is slow.
+: > /dev/tty8; setlogcons 8 || say "could not move the kernel messages"
+FAST=1 screen-on >/run/screen.log 2>&1 && { say "screen is on"; printf '\033[2J\033[?25l\033[H\n\n   \033[1;32mNura\033[0m is starting' > /dev/tty1; } || say "screen did not start"
+network &
+mod rmi_i2c; sleep 1; t=$(grep -h Synaptics /sys/class/input/input*/name 2>/dev/null); say "touch: ${t:-NOT FOUND}"
+(nura-boot >/run/nura-boot-first.log 2>&1; r=$?; n=0; [ $r = 2 ] && n=40
+ while [ -z "$(pidof phoc)" ] && [ $n -lt 40 ]; do sleep 1; n=$((n+1)); done
+ if [ -n "$(pidof phoc)" ]; then say "Nura is up"; led none; else say "Nura is not running: status page"; led amber blink; pidof screen-status >/dev/null || screen-status >/dev/null 2>&1; fi) &
+while :; do sleep 3600 & wait $!; done

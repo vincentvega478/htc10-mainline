@@ -1,0 +1,37 @@
+#!/bin/sh
+# Tailscale in the memory-only test system: fetch it (same version as on the normal system), check it, start it with the phone's own sign-in, keep it running.
+# Log: /run/tailscaled.log, state for the screen: /run/ts.status
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+V=1.104.7; Z=d6bed2720310b328b861f943d7b4016c5358a9bad60575eb51e8143b79068484; D=/opt/tailscale; S=/run/tailscale/tailscaled.sock; ST=/var/lib/tailscale/tailscaled.state
+say() { echo "$*" > /run/ts.status; echo "<5>htc10: Tailscale: $*" > /dev/kmsg; }
+mkdir -p $D /run/tailscale /var/lib/tailscale; chmod 700 /var/lib/tailscale; [ -e /var/run/tailscale ] || ln -s /run/tailscale /var/run/tailscale; cd $D || exit 1; n=0
+# Kept on Nura's storage since main 1, so no download is needed at a start. The checksum decides, not the place.
+K=/nura/htc10/cache/tailscale_${V}_arm64.tgz; w=0; while [ ! -d /nura/htc10 ] && [ $w -lt 15 ]; do sleep 1; w=$((w+1)); done
+unpack() { tar -xzf t.tgz && mv tailscale_${V}_arm64/tailscale tailscale_${V}_arm64/tailscaled . && chmod 755 tailscale tailscaled || rm -f tailscale tailscaled; rm -rf t.tgz tailscale_${V}_arm64; }
+[ -s $K ] && cp $K t.tgz && { echo "$Z  t.tgz" | sha256sum -c - >/dev/null 2>&1 && unpack || rm -f t.tgz; }; [ -x $D/tailscaled ] && say "taken from storage"
+while [ ! -x $D/tailscaled ]; do
+  say "downloading"
+  if curl -fsSL --connect-timeout 15 --speed-limit 1000 --speed-time 30 -C - -o t.tgz https://pkgs.tailscale.com/stable/tailscale_${V}_arm64.tgz; then
+    if echo "$Z  t.tgz" | sha256sum -c - >/dev/null 2>&1; then
+      [ -d /nura/htc10 ] && mkdir -p ${K%/*} && cp t.tgz $K.new && mv $K.new $K; unpack
+    else say "wrong checksum, not used"; rm -f t.tgz; fi
+  fi
+  [ -x $D/tailscaled ] || { n=$((n+1)); say "download failed ($n), trying again"; sleep 10; }
+done
+ln -sf $D/tailscale /usr/local/bin/tailscale; SIGNED=; [ -s $ST ] && SIGNED=1; [ -n "$SIGNED" ] && say "starting" || say "starting without a sign-in"
+addr() { tailscale --socket=$S ip -4 2>/dev/null | head -n 1; }
+mode=tailscale0
+while :; do
+  $D/tailscaled --state=$ST --socket=$S --port=41641 --tun=$mode >>/run/tailscaled.log 2>&1 </dev/null & p=$!
+  n=0; while [ ! -S $S ] && [ $n -lt 20 ]; do sleep 1; n=$((n+1)); done
+  # This kernel has no firewall tables: tell Tailscale not to set any.
+  tailscale --socket=$S set --netfilter-mode=off >>/run/tailscaled.log 2>&1 || say "could not switch the firewall part off"
+  if [ -n "$SIGNED" ]; then
+    n=0; while kill -0 $p 2>/dev/null && [ $n -lt 90 ]; do
+      a=$(addr); [ -n "$a" ] && { [ $mode != tailscale0 ] || ip addr show tailscale0 2>/dev/null | grep -q "$a"; } && tailscale --socket=$S status >/dev/null 2>&1 && break; a=; sleep 1; n=$((n+1)); done
+    if [ -n "$a" ]; then say "connected, $a ($mode)"
+    elif [ $mode = tailscale0 ]; then say "no address on tailscale0, trying without a network device"; mode=userspace-networking; kill $p 2>/dev/null; wait $p; continue
+    else say "not connected: $(tailscale --socket=$S status 2>&1 | head -n 1 | cut -c1-60)"; fi
+  else say "running, not signed in"; fi
+  wait $p; say "stopped, starting again"; sleep 5
+done

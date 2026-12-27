@@ -1,0 +1,60 @@
+/dts-v1/;
+/plugin/;
+/*
+ * Bluetooth (part of the BCM4359 Wi-Fi chip) on serial port 2, for the running test 14. Numbers are phandles of its
+ * board file: 0x34 pins of the processor, 0x44 pins of the power chip PM8994, 0x1a clocks (116 = serial port 2, 109 =
+ * bus). The same block is serial@7570000 there, switched off and with a DMA controller that this kernel leaves alone.
+ * From HTC's board file: switch-on = PM8994 pin 19 at 1.8 V, chip wakes phone = 117, phone wakes chip = 118.
+ */
+/ {
+	fragment@0 {
+		target-path = "/soc@0/pinctrl@1010000";
+		__overlay__ {
+			bt_uart_pins: bt-uart-state {
+				uart-pins { pins = "gpio41", "gpio42", "gpio43", "gpio44"; function = "blsp_uart2"; drive-strength = <2>; bias-disable; };
+			};
+			bt_wake_pins: bt-wake-state {
+				host-pins { pins = "gpio117"; function = "gpio"; drive-strength = <2>; bias-pull-up; };
+				dev-pins { pins = "gpio118"; function = "gpio"; drive-strength = <2>; bias-disable; };
+			};
+		};
+	};
+	fragment@1 {
+		target-path = "/soc@0/spmi@400f000/pmic@0/gpio@c000";
+		__overlay__ {
+			bt_en_pin: bt-en-state {
+				pins = "gpio19";
+				function = "normal";
+				drive-push-pull;
+				bias-disable;
+				qcom,drive-strength = <3>;
+				power-source = <2>;
+			};
+		};
+	};
+	fragment@2 {
+		target-path = "/soc@0";
+		__overlay__ {
+			bt-serial@7570000 {
+				compatible = "qcom,msm-uartdm-v1.4", "qcom,msm-uartdm";
+				reg = <0x07570000 0x1000>;
+				interrupts = <0 108 4>;
+				clocks = <0x1a 116>, <0x1a 109>;
+				clock-names = "core", "iface";
+				pinctrl-names = "default";
+				pinctrl-0 = <&bt_uart_pins>;
+				bluetooth {
+					compatible = "brcm,bcm4349-bt";
+					pinctrl-names = "default";
+					pinctrl-0 = <&bt_en_pin>, <&bt_wake_pins>;
+					shutdown-gpios = <0x44 19 0>;
+					device-wakeup-gpios = <0x34 118 0>;
+					interrupts-extended = <0x34 117 2>;
+					interrupt-names = "host-wakeup";
+					max-speed = <3000000>;
+					brcm,bt-pcm-int-params = [01 02 00 01 01]; /* headset microphone over the serial port, not over sound lines */
+				};
+			};
+		};
+	};
+};

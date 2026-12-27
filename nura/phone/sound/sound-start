@@ -1,0 +1,29 @@
+#!/bin/sh
+# Volume keys and sound for Nura on test 14; started by nura-start, may run again at any time. Log: /run/sound.log
+# If the phone crashes while the sound processor starts, the mark "starting" stays and sound is left off next time:
+# remove /nura/htc10/sound/starting to try again. A file "off" in the same folder switches sound off for good.
+H=/nura/htc10/sound; exec >>/run/sound.log 2>&1; say() { echo "$(date +%T) $*"; echo "htc10: sound: $*" > /dev/kmsg; }
+[ "$(uname -r)" = 6.19.5-htc10-test14 ] || { say "these drivers are for test 14 only"; exit 1; }
+mkdir -p /lib/firmware; for f in $H/fw/*; do [ -e /lib/firmware/${f##*/} ] || ln -s $f /lib/firmware/${f##*/}; done
+load() { while read g m; do [ $g = $1 ] || continue; [ -d /sys/module/$m ] || insmod $H/ko/$m.ko || { say "$m failed"; exit 1; }; done < $H/order; }
+part() { [ -e "/sys/bus/platform/devices/soc@0:$2" ] || insmod $H/ko/dtlive.ko overlay=$1 2>/dev/null; [ -e "/sys/bus/platform/devices/soc@0:$2" ] || { say "$1 failed"; exit 1; }; } # dtlive never stays loaded
+part htc10-keys.dtbo volume-keys
+[ -e $H/off ] && exit
+[ -e /proc/asound/card0 ] && { say "already on"; exit; }
+[ -e $H/starting ] && { say "left off: the last start did not finish ($(cat $H/starting))"; exit 1; }
+date > $H/starting; sync
+load base; part htc10-sound.dtbo htc10-sound; load amp
+# The sound chip (microphones, headphone jack) hangs on a bus of the sound processor; its bus driver must never be unloaded (the next load crashes).
+ko() { [ -d /sys/module/$1 ] || insmod $H/ko/$1.ko $2 || { say "$1 failed"; return 1; }; }
+for m in regmap_irq slimbus regmap_slimbus snd_soc_wcd_classh snd_soc_wcd9335; do ko $m; done
+load adsp; ko slim_qcom_ngd_ctrl
+# The card comes last, when the chip has answered; without the chip (or with a file "no-chip" here) only the speaker.
+card() { i=0; while [ ! -e /proc/asound/card0 ] && [ $i -lt $1 ]; do sleep 0.5; i=$((i+1)); done; [ -e /proc/asound/card0 ]; }
+[ -e /sys/kernel/debug/asoc ] || mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+i=0; while [ ! -e $H/no-chip ] && ! grep -q ^217:1a0: /sys/kernel/debug/asoc/components 2>/dev/null && [ $i -lt 40 ]; do sleep 0.5; i=$((i+1)); done
+if grep -q ^217:1a0: /sys/kernel/debug/asoc/components 2>/dev/null && ko snd_soc_htc_pme jack=1 && card 20; then say "card ready, with microphones and jack"
+else
+ [ -d /sys/module/snd_soc_htc_pme ] && rmmod snd_soc_htc_pme; ko snd_soc_htc_pme jack=0
+ card 40 && say "card ready, speaker only: the sound chip did not answer" || say "no card, sound processor: $(cat /sys/class/remoteproc/*/state)"
+fi
+sleep 20; rm -f $H/starting; sync

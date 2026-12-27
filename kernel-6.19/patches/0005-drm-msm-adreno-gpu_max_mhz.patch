@@ -1,0 +1,38 @@
+drm/msm/adreno: gpu_max_mhz parameter: start with a lower top speed
+
+Base: msm8996-mainline/linux, branch msm8996-stable-6.19.y, commit 1aed438cb5f49d7a61593f764d4a82f83b14114f (6.19.5)
+
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_gpu.c b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
+--- a/drivers/gpu/drm/msm/adreno/adreno_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
+@@ -1087,6 +1087,11 @@
+ 			ring->id);
+ }
+ 
++/* HTC 10: start with a lower top speed without a new image. */
++static uint gpu_max_mhz;
++MODULE_PARM_DESC(gpu_max_mhz, "Highest GPU speed in MHz (0 = everything in the hardware description)");
++module_param(gpu_max_mhz, uint, 0400);
++
+ static int adreno_get_pwrlevels(struct device *dev,
+ 		struct msm_gpu *gpu)
+ {
+@@ -1116,6 +1121,18 @@
+ 		return ret;
+ 	}
+ 
++	while (gpu_max_mhz) {
++		opp = dev_pm_opp_find_freq_floor(dev, &freq);
++		if (IS_ERR(opp))
++			return PTR_ERR(opp);
++		dev_pm_opp_put(opp);
++		if (freq <= gpu_max_mhz * 1000000UL)
++			break;
++		dev_pm_opp_disable(dev, freq);
++		freq = ULONG_MAX;
++	}
++	freq = ULONG_MAX;
++
+ 	/* Find the fastest defined rate */
+ 	opp = dev_pm_opp_find_freq_floor(dev, &freq);
+ 	if (IS_ERR(opp))

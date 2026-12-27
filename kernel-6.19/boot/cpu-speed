@@ -1,0 +1,25 @@
+#!/bin/sh
+# cpu-speed: processor speed on 6.19, step by step. The voltage is never changed (905 mV); every speed offered needs less.
+#   cpu-speed            show speeds, cores and heat
+#   cpu-speed clocks     1. load the clock drivers (two slow cores, start speed)
+#   cpu-speed control    2. switch on speed control, held at the lowest speed
+#   cpu-speed fast       3. switch on the two fast cores, also held at their lowest speed
+#   cpu-speed max S F    4. allow up to S and F MHz and let the load decide
+#   cpu-speed auto       all of it, up to the highest speeds in the table
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; P=/sys/devices/system/cpu; K=/lib/modules/$(uname -r)
+say() { echo "cpu-speed: $*"; echo "cpu-speed: $*" > /dev/kmsg; sync; sleep .3; }
+fail() { say "STOP: $*"; exit 1; }
+has() { grep -q "^$1 " /proc/modules; }
+load() { has "$(echo $1 | tr - _)" || modprobe $1 || insmod "$(find $K -name $1.ko | head -1)" || fail "$1 does not load"; }
+show() { for q in $P/cpufreq/policy*; do [ -d $q ] && echo "cores $(cat $q/affected_cpus): $(($(cat $q/scaling_cur_freq)/1000)) MHz, allowed $(($(cat $q/scaling_min_freq)/1000))-$(($(cat $q/scaling_max_freq)/1000)), $(cat $q/scaling_governor)"; done
+ echo "cores on: $(cat $P/online), hottest $(($(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1)/1000)) degrees, cache $(awk '/ cbf_mux /{print $5/1000000; exit}' /sys/kernel/debug/clk/clk_summary 2>/dev/null) MHz"; which mhz >/dev/null && mhz; }
+hold() { [ -d $1 ] || fail "no speed control at $1"; echo powersave > $1/scaling_governor; }
+clocks() { [ -e /proc/device-tree/soc@0/clock-controller@6400000 ] || [ -e /proc/device-tree/soc/clock-controller@6400000 ] || fail "not this phone"; say "loading the 300 MHz helper clock"; load apcs-msm8996; say "loading the core and cache clocks"; load clk-cpu-8996; load clk-cbf-8996; sleep 1; grep -q " pwrcl_pmux " /sys/kernel/debug/clk/clk_summary || fail "core clocks are missing"; say "core clocks are there"; }
+control() { say "switching on speed control"; load cpufreq-dt; load htc-cpufreq; sleep 1; hold $P/cpufreq/policy0; say "slow pair held at $(cat $P/cpufreq/policy0/scaling_cur_freq) kHz"; }
+fast() { [ -d $P/cpufreq/policy0 ] || fail "first: control"; for c in 2 3; do say "switching on core $c"; echo 1 > $P/cpu$c/online || fail "core $c stays off"; sleep .5; done; hold $P/cpufreq/policy2; say "fast pair held at $(cat $P/cpufreq/policy2/scaling_cur_freq) kHz"; }
+limit() { for x in "0 $1" "2 $2"; do set -- $x; q=$P/cpufreq/policy$1; [ -d $q ] || continue; say "cores $1 and $(($1+1)): up to $2 MHz"; echo $(($2*1000+999)) > $q/scaling_max_freq; echo schedutil > $q/scaling_governor; done; }
+case "$1" in
+ "") show;; clocks) clocks;; control) control;; fast) fast;;
+ max) [ -n "$3" ] || fail "needs two speeds"; limit $2 $3; sleep .5; show;;
+ auto) [ -e /run/nospeed ] && exit 0; clocks; control; fast; limit $(($(cat $P/cpufreq/policy0/cpuinfo_max_freq)/1000)) $(($(cat $P/cpufreq/policy2/cpuinfo_max_freq)/1000)); show;;
+ *) sed -n '2,8p' $0;; esac

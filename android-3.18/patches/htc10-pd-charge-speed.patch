@@ -1,0 +1,47 @@
+--- a/drivers/power/htc_battery.c
++++ b/drivers/power/htc_battery.c
+@@ -1893,6 +1893,10 @@
+ #ifdef CONFIG_HTC_BATT_PCN0020
+ 			if(s_first){
+ 				pr_info("ignore the fist time on boot.\n");
++			}else if (g_is_pd_charger && ohio_get_data_value(OHIO_DATA_PD_STATUS) == 1
++					&& (htc_batt_info.vbus/1000) >= 4250){
++				/* only the USB data role changed, the charger is still there */
++				pr_info("[PD] data role swap, keeping the agreed %dmA\n", g_pd_current);
+ 			}else{
+ 				g_is_pd_charger = false;
+ 				g_pd_voltage = 0;
+@@ -2617,6 +2621,15 @@
+ 	return set_ID;
+ }
+ 
++/* The cable is out: the next charger must not inherit this one's current. */
++void htc_battery_pd_unplugged(void)
++{
++	g_is_pd_charger = false;
++	g_pd_voltage = 0;
++	g_pd_current = 0;
++	g_is_pd_fast_charge = false;
++}
++
+ bool htc_battery_get_pd_type(int *curr)
+ {
+ 	*curr = g_pd_current;
+--- a/drivers/usb/anx7418/anx_ohio_driver.c
++++ b/drivers/usb/anx7418/anx_ohio_driver.c
+@@ -34,6 +34,7 @@
+ extern void dwc3_otg_set_id_state(int id);
+ extern int dwc3_pd_vbus_ctrl(int on);
+ extern int dwc3_pd_drswap(int new_role);
++extern void htc_battery_pd_unplugged(void);
+ extern int usb_get_dwc_property(int prop_type);
+ extern bool is_pon_spare_reg_on(void);
+ 
+@@ -1095,6 +1096,7 @@
+ #endif
+ 	ohio_hardware_disable_vconn();
+ 	ohio_hardware_powerdown();
++	htc_battery_pd_unplugged();
+ 	//ohio_clean_state_machine();
+ 	wake_unlock(&ohio->ohio_lock); // 2016/01/08, USB Team, PCN00055
+ }

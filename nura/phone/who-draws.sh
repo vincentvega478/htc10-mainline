@@ -1,0 +1,5 @@
+# During one swipe: processor time of each program, graphics chip interrupts and speeds. Run in the test system.
+cp /nura/htc10/tap.py /nura/tmp/ 2>/dev/null || cp /root/nura/tap.py /nura/tmp/; mountpoint -q /sys/kernel/debug || mount -t debugfs d /sys/kernel/debug; grep -q " /nura/sys/kernel/debug " /proc/mounts || mount --bind /sys/kernel/debug /nura/sys/kernel/debug
+snap() { for p in /proc/[0-9]*; do [ "$(readlink $p/root)" = /nura ] && echo "$(cat $p/comm) $(awk '{print $14+$15}' $p/stat)"; done 2>/dev/null; echo "GPU-interrupts $(awk '/gpu/{s+=$2+$3} END{print s+0}' /proc/interrupts)"; awk '/^ *\*?[ ]*[0-9]+:/{gsub(/[*:]/,"");print "gpu-"$1/1000000"MHz-ms "$NF}' /sys/class/devfreq/b00000.gpu/trans_stat; awk '/^cpu[0-9]/{print $1"-busy "$2+$3+$4+$7+$8}' /proc/stat; }
+snap > /run/s1; a=$(cut -d' ' -f1 /proc/uptime); chroot /nura python3 /tmp/tap.py "$@"; b=$(cut -d' ' -f1 /proc/uptime); snap > /run/s2
+echo "over $(awk "BEGIN{print $b-$a}") s:"; awk 'NR==FNR{a[$1]+=$2;next}{b[$1]+=$2} END{for(k in b)if(b[k]-a[k]>1)print "  "k, b[k]-a[k]}' /run/s1 /run/s2 | sort -k2nr

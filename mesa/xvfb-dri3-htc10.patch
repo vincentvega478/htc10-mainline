@@ -1,0 +1,336 @@
+diff -ruN xorg-orig/xorg-server-21.1.26/hw/vfb/InitOutput.c xorg-server-21.1.26/hw/vfb/InitOutput.c
+--- xorg-orig/xorg-server-21.1.26/hw/vfb/InitOutput.c	2026-11-10 09:44:45.000000000 -0500
++++ xorg-server-21.1.26/hw/vfb/InitOutput.c	2026-12-24 09:34:47.256520936 -0500
+@@ -67,6 +67,7 @@
+ #include "miline.h"
+ #include "glx_extinit.h"
+ #include "randrstr.h"
++#include "vfb_dri3.h"
+ 
+ #define VFB_DEFAULT_WIDTH      1280
+ #define VFB_DEFAULT_HEIGHT     1024
+@@ -931,6 +932,9 @@
+     if (!vfbRandRInit(pScreen))
+        return FALSE;
+ 
++    if (!vfbDri3ScreenInit(pScreen))
++       return FALSE;
++
+     pScreen->InstallColormap = vfbInstallColormap;
+     pScreen->StoreColors = vfbStoreColors;
+ 
+diff -ruN xorg-orig/xorg-server-21.1.26/hw/vfb/meson.build xorg-server-21.1.26/hw/vfb/meson.build
+--- xorg-orig/xorg-server-21.1.26/hw/vfb/meson.build	2026-11-10 09:44:45.000000000 -0500
++++ xorg-server-21.1.26/hw/vfb/meson.build	2026-12-24 09:34:47.257328311 -0500
+@@ -1,6 +1,7 @@
+ srcs = [
+     'InitInput.c',
+     'InitOutput.c',
++    'vfb_dri3.c',
+     '../../mi/miinitext.c',
+     '../../mi/miinitext.h',
+ ]
+@@ -9,7 +10,7 @@
+     'Xvfb',
+     srcs,
+     include_directories: inc,
+-    dependencies: common_dep,
++    dependencies: [common_dep, libdrm_dep],
+     link_with: [
+         libxserver_main,
+         libxserver_fb,
+diff -ruN xorg-orig/xorg-server-21.1.26/hw/vfb/vfb_dri3.c xorg-server-21.1.26/hw/vfb/vfb_dri3.c
+--- xorg-orig/xorg-server-21.1.26/hw/vfb/vfb_dri3.c	1969-12-31 19:00:00.000000000 -0500
++++ xorg-server-21.1.26/hw/vfb/vfb_dri3.c	2026-12-24 09:34:47.255330058 -0500
+@@ -0,0 +1,282 @@
++/*
++ * DRI3 for Xvfb on phones whose GPU is /dev/kgsl-3d0 (no DRM, no GBM).
++ *
++ * Clients draw with the GPU into dma-bufs from /dev/ion and hand them over as
++ * pixmaps; the server maps them and copies with the normal software code.
++ * Clients wait for the GPU before they present, so no other sync is needed.
++ */
++#ifdef HAVE_DIX_CONFIG_H
++#include <dix-config.h>
++#endif
++
++#include <errno.h>
++#include <fcntl.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <unistd.h>
++#include <drm_fourcc.h>
++
++#include "scrnintstr.h"
++#include "pixmapstr.h"
++#include "privates.h"
++#include "fb.h"
++#include "dri3.h"
++#include "misyncshm.h"
++#include "vfb_dri3.h"
++
++#define GPU_NODE "/dev/kgsl-3d0"
++
++typedef struct {
++    void *map;                  /* the dma-buf, NULL for ordinary pixmaps */
++    size_t size;
++    int fd;
++} vfbPixmapRec, *vfbPixmapPtr;
++
++static DevPrivateKeyRec vfbPixmapKeyRec;
++static DestroyPixmapProcPtr vfbSavedDestroyPixmap;
++
++static vfbPixmapPtr
++vfbPixmapPriv(PixmapPtr pixmap)
++{
++    return dixLookupPrivate(&pixmap->devPrivates, &vfbPixmapKeyRec);
++}
++
++/* msm 3.18 ION interface */
++struct old_ion_alloc { size_t len, align; unsigned heap_id_mask, flags; int handle; };
++struct old_ion_fd { int handle, fd; };
++struct old_ion_handle { int handle; };
++
++static int
++vfbAllocDmabuf(size_t size)
++{
++    struct old_ion_alloc a = { .len = size, .align = 4096, .heap_id_mask = 1U << 25 };
++    struct old_ion_fd s = { .fd = -1 };
++    struct old_ion_handle h;
++    int ret, ion = open("/dev/ion", O_RDONLY | O_CLOEXEC);
++
++    if (ion < 0)
++        return -1;
++    if (ioctl(ion, _IOWR('I', 0, struct old_ion_alloc), &a)) {
++        close(ion);
++        return -1;
++    }
++    s.handle = h.handle = a.handle;
++    ret = ioctl(ion, _IOWR('I', 4, struct old_ion_fd), &s);
++    ioctl(ion, _IOWR('I', 1, struct old_ion_handle), &h);
++    close(ion);
++    if (ret || s.fd < 0)
++        return -1;
++    fcntl(s.fd, F_SETFD, FD_CLOEXEC);
++    return s.fd;
++}
++
++static Bool
++vfbDestroyPixmap(PixmapPtr pixmap)
++{
++    if (pixmap->refcnt == 1) {
++        vfbPixmapPtr priv = vfbPixmapPriv(pixmap);
++
++        if (priv->map) {
++            munmap(priv->map, priv->size);
++            close(priv->fd);
++            priv->map = NULL;
++        }
++    }
++    return vfbSavedDestroyPixmap(pixmap);
++}
++
++static int
++vfbDri3Open(ScreenPtr screen, RRProviderPtr provider, int *fdp)
++{
++    int fd = open(GPU_NODE, O_RDWR | O_CLOEXEC);
++
++    if (fd < 0)
++        return BadAlloc;
++    *fdp = fd;
++    return Success;
++}
++
++static PixmapPtr
++vfbPixmapFromFds(ScreenPtr screen, CARD8 num_fds, const int *fds,
++                 CARD16 width, CARD16 height, const CARD32 *strides,
++                 const CARD32 *offsets, CARD8 depth, CARD8 bpp, CARD64 modifier)
++{
++    PixmapPtr pixmap;
++    vfbPixmapPtr priv;
++    uint64_t need;
++    off_t have;
++    void *map;
++    int fd;
++
++    if (num_fds != 1 || !width || !height || (bpp != 16 && bpp != 32) ||
++        BitsPerPixel(depth) != bpp || (offsets[0] & 3) ||
++        (strides[0] & 3) || strides[0] > 0x7fffffff ||
++        strides[0] < (uint32_t) width * (bpp / 8) ||
++        (modifier != DRM_FORMAT_MOD_LINEAR && modifier != DRM_FORMAT_MOD_INVALID))
++        return NULL;
++
++    /* never trust the client's sizes: reading past the buffer would be fatal */
++    need = (uint64_t) offsets[0] + (uint64_t) strides[0] * height;
++    have = lseek(fds[0], 0, SEEK_END);
++    if (have < 0 || need > (uint64_t) have)
++        return NULL;
++
++    fd = fcntl(fds[0], F_DUPFD_CLOEXEC, 0);
++    if (fd < 0)
++        return NULL;
++    map = mmap(NULL, need, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++    if (map == MAP_FAILED) {
++        close(fd);
++        return NULL;
++    }
++
++    pixmap = screen->CreatePixmap(screen, 0, 0, depth, 0);
++    if (!pixmap ||
++        !screen->ModifyPixmapHeader(pixmap, width, height, depth, bpp, strides[0],
++                                    (char *) map + offsets[0])) {
++        if (pixmap)
++            screen->DestroyPixmap(pixmap);
++        munmap(map, need);
++        close(fd);
++        return NULL;
++    }
++    priv = vfbPixmapPriv(pixmap);
++    priv->map = map;
++    priv->size = need;
++    priv->fd = fd;
++    return pixmap;
++}
++
++/* Move an ordinary pixmap into a dma-buf, so the GPU can read it. */
++static Bool
++vfbMovePixmap(ScreenPtr screen, PixmapPtr pixmap)
++{
++    vfbPixmapPtr priv = vfbPixmapPriv(pixmap);
++    int width = pixmap->drawable.width, height = pixmap->drawable.height;
++    int row = width * (pixmap->drawable.bitsPerPixel / 8), y, fd;
++    int stride = (row + 255) & ~255;
++    size_t size = ((size_t) stride * height + 4095) & ~(size_t) 4095;
++    char *map, *old = pixmap->devPrivate.ptr;
++
++    /* the picture deskbridge shows must stay where it is */
++    if (pixmap == screen->GetScreenPixmap(screen) || !old || !width || !height ||
++        (pixmap->drawable.bitsPerPixel != 16 && pixmap->drawable.bitsPerPixel != 32))
++        return FALSE;
++    /* memory that belongs to someone else (MIT-SHM) is shared with its client */
++    if (old < (char *) pixmap || old > (char *) pixmap + 65536)
++        return FALSE;
++    fd = vfbAllocDmabuf(size);
++    if (fd < 0)
++        return FALSE;
++    map = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++    if (map == MAP_FAILED) {
++        close(fd);
++        return FALSE;
++    }
++    for (y = 0; y < height; y++)
++        memcpy(map + (size_t) y * stride, old + (size_t) y * pixmap->devKind, row);
++    pixmap->devKind = stride;
++    pixmap->devPrivate.ptr = map;
++    pixmap->drawable.serialNumber = NEXT_SERIAL_NUMBER;
++    priv->map = map;
++    priv->size = size;
++    priv->fd = fd;
++    return TRUE;
++}
++
++static int
++vfbFdsFromPixmap(ScreenPtr screen, PixmapPtr pixmap, int *fds,
++                 uint32_t *strides, uint32_t *offsets, uint64_t *modifier)
++{
++    vfbPixmapPtr priv = vfbPixmapPriv(pixmap);
++
++    if (!priv->map && !vfbMovePixmap(screen, pixmap))
++        return 0;
++    fds[0] = fcntl(priv->fd, F_DUPFD_CLOEXEC, 0);
++    if (fds[0] < 0)
++        return 0;
++    strides[0] = pixmap->devKind;
++    offsets[0] = (char *) pixmap->devPrivate.ptr - (char *) priv->map;
++    *modifier = DRM_FORMAT_MOD_LINEAR;
++    return 1;
++}
++
++static int
++vfbFdFromPixmap(ScreenPtr screen, PixmapPtr pixmap, CARD16 *stride, CARD32 *size)
++{
++    uint32_t strides[4], offsets[4];
++    uint64_t modifier;
++    int fds[4];
++
++    if (vfbFdsFromPixmap(screen, pixmap, fds, strides, offsets, &modifier) != 1)
++        return -1;
++    if (offsets[0] || strides[0] > 65535) {
++        close(fds[0]);
++        return -1;
++    }
++    *stride = strides[0];
++    *size = vfbPixmapPriv(pixmap)->size;
++    return fds[0];
++}
++
++static int
++vfbGetFormats(ScreenPtr screen, CARD32 *num, CARD32 **formats)
++{
++    static const CARD32 all[] = {
++        DRM_FORMAT_XRGB8888, DRM_FORMAT_ARGB8888, DRM_FORMAT_RGB565,
++    };
++
++    *num = 0;
++    *formats = malloc(sizeof(all));
++    if (!*formats)
++        return FALSE;
++    memcpy(*formats, all, sizeof(all));
++    *num = ARRAY_SIZE(all);
++    return TRUE;
++}
++
++static int
++vfbGetModifiers(ScreenPtr screen, uint32_t format, uint32_t *num, uint64_t **modifiers)
++{
++    *num = 0;
++    *modifiers = malloc(sizeof(uint64_t));
++    if (!*modifiers)
++        return FALSE;
++    (*modifiers)[0] = DRM_FORMAT_MOD_LINEAR;
++    *num = 1;
++    return TRUE;
++}
++
++static int
++vfbGetDrawableModifiers(DrawablePtr draw, uint32_t format, uint32_t *num, uint64_t **modifiers)
++{
++    *num = 0;
++    *modifiers = NULL;
++    return TRUE;
++}
++
++static const dri3_screen_info_rec vfbDri3Info = {
++    .version = 2,
++    .open = vfbDri3Open,
++    .fd_from_pixmap = vfbFdFromPixmap,
++    .pixmap_from_fds = vfbPixmapFromFds,
++    .fds_from_pixmap = vfbFdsFromPixmap,
++    .get_formats = vfbGetFormats,
++    .get_modifiers = vfbGetModifiers,
++    .get_drawable_modifiers = vfbGetDrawableModifiers,
++};
++
++Bool
++vfbDri3ScreenInit(ScreenPtr screen)
++{
++    if (access(GPU_NODE, R_OK | W_OK) || access("/dev/ion", R_OK))
++        return TRUE;            /* no GPU: plain Xvfb */
++    if (!dixRegisterPrivateKey(&vfbPixmapKeyRec, PRIVATE_PIXMAP, sizeof(vfbPixmapRec)))
++        return FALSE;
++    vfbSavedDestroyPixmap = screen->DestroyPixmap;
++    screen->DestroyPixmap = vfbDestroyPixmap;
++    if (!miSyncShmScreenInit(screen))
++        return FALSE;
++    return dri3_screen_init(screen, &vfbDri3Info);
++}
+diff -ruN xorg-orig/xorg-server-21.1.26/hw/vfb/vfb_dri3.h xorg-server-21.1.26/hw/vfb/vfb_dri3.h
+--- xorg-orig/xorg-server-21.1.26/hw/vfb/vfb_dri3.h	1969-12-31 19:00:00.000000000 -0500
++++ xorg-server-21.1.26/hw/vfb/vfb_dri3.h	2026-12-24 09:34:47.255465522 -0500
+@@ -0,0 +1,5 @@
++#ifndef VFB_DRI3_H
++#define VFB_DRI3_H
++#include "scrnintstr.h"
++Bool vfbDri3ScreenInit(ScreenPtr screen);
++#endif

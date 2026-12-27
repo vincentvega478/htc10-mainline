@@ -1,0 +1,66 @@
+#!/usr/bin/python3
+# One player at a time: when a player in the session starts playing (MPRIS PlaybackStatus "Playing"), every other player
+# that is playing is told to pause: the Music app, AirPlay (shairport-sync), later Spotify. Nothing resumes by itself afterwards.
+# If AirPlay does not pause within 2 s (its remote control depends on the sender), its session is ended (org.gnome.ShairportSync.DropSession).
+# Started by nura-session. Log: /tmp/onesound.log
+import sys, time
+import gi
+gi.require_version('Gio', '2.0')
+from gi.repository import Gio, GLib
+
+PATH, PLAYER = '/org/mpris/MediaPlayer2', 'org.mpris.MediaPlayer2.Player'
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+players = {}  # unique name -> well-known name
+
+def log(*a):
+    print(time.strftime('%H:%M:%S'), *a, flush=True)
+
+def call(dest, path, iface, method, args=None, sig=None):
+    try:
+        return bus.call_sync(dest, path, iface, method, args, GLib.VariantType(sig) if sig else None, Gio.DBusCallFlags.NONE, 3000, None)
+    except GLib.Error as e:
+        log('call failed:', dest, method, e.message)
+        return None
+
+def status(unique):
+    r = call(unique, PATH, 'org.freedesktop.DBus.Properties', 'Get', GLib.Variant('(ss)', (PLAYER, 'PlaybackStatus')), '(v)')
+    return r.unpack()[0] if r else None
+
+def owner_changed(conn, sender, path, iface, signal, params, data):
+    name, old, new = params.unpack()
+    if not name.startswith('org.mpris.MediaPlayer2.'):
+        return
+    if old:
+        players.pop(old, None)
+    if new:
+        players[new] = name
+        log('player', name)
+
+def still_playing(unique, name):
+    if unique in players and status(unique) == 'Playing' and 'ShairportSync' in name:
+        log('AirPlay did not pause: ending its session')
+        call('org.gnome.ShairportSync', '/org/gnome/ShairportSync', 'org.gnome.ShairportSync', 'DropSession')
+    return False
+
+def props_changed(conn, sender, path, iface, signal, params, data):
+    itf, changed, _ = params.unpack()
+    if itf != PLAYER or changed.get('PlaybackStatus') != 'Playing' or sender not in players:
+        return
+    log('playing:', players[sender])
+    for unique, name in list(players.items()):
+        if unique != sender and status(unique) == 'Playing':
+            log('pause:', name)
+            call(unique, PATH, PLAYER, 'Pause')
+            GLib.timeout_add(2000, still_playing, unique, name)
+
+r = call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'ListNames', None, '(as)')
+for n in (r.unpack()[0] if r else []):
+    if n.startswith('org.mpris.MediaPlayer2.'):
+        o = call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetNameOwner', GLib.Variant('(s)', (n,)), '(s)')
+        if o:
+            players[o.unpack()[0]] = n
+            log('player', n)
+bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged', '/org/freedesktop/DBus', None, Gio.DBusSignalFlags.NONE, owner_changed, None)
+bus.signal_subscribe(None, 'org.freedesktop.DBus.Properties', 'PropertiesChanged', PATH, None, Gio.DBusSignalFlags.NONE, props_changed, None)
+log('watching')
+GLib.MainLoop().run()

@@ -1,0 +1,92 @@
+--- a/drivers/usb/anx7418/anx_ohio_private_interface.c
++++ b/drivers/usb/anx7418/anx_ohio_private_interface.c
+@@ -7,10 +7,42 @@
+ 
+ #include <linux/rwlock_types.h>
+ #include <linux/completion.h>
++#include <linux/ktime.h>
++#include <linux/moduleparam.h>
+ #include <linux/power/htc_battery.h>
+ #include "anx_ohio_private_interface.h"
+ #include "anx_ohio_public_interface.h"
+ 
++/*
++ * How to answer a USB PD charger. Some chargers send a second, longer list of
++ * offers after the first contract, and hard reset the port about 24 ms later
++ * because the second Request never gets a response. Takes effect at the next
++ * plug-in: /sys/module/anx_ohio_private_interface/parameters/pd_reply_mode
++ *   0: original behaviour, one Request sent by this driver
++ *   1: send the Request again if nothing comes back within about 8 ms
++ *   2: let the chip answer by itself (AUTO_PD_MODE), at most 5V 1.5A
++ */
++static int pd_reply_mode = 1;
++module_param(pd_reply_mode, int, 0644);
++#define PD_REPLY_WAIT_MS 8
++#define PD_REPLY_RETRIES 2
++#define PD_AUTO_MAX_MA 1500
++
++/* true once the chip has a new message for us, or the cable is gone */
++static bool pd_reply_arrived(void)
++{
++	ktime_t start = ktime_get();  /* jiffies are too coarse here */
++
++	do {
++		if (atomic_read(&ohio_power_status) != 1)
++			return true;
++		if (OhioReadReg(OHIO_INTERFACE_CHANGE_INT) & RECEIVED_MSG)
++			return true;
++		usleep_range(500, 1000);
++	} while (ktime_to_ms(ktime_sub(ktime_get(), start)) < PD_REPLY_WAIT_MS);
++	return false;
++}
++
+ /* init setting for TYPE_PWR_SRC_CAP */
+ static u32 init_src_caps[1] = {
+ 	/*5V, 1.5A, Fixed */
+@@ -803,6 +835,13 @@
+ 	OhioWriteReg(MAX_POWER_SETTING, 0x0f);	 /* 7.5W */
+ 	/*Minimum Power in 500mW units*/
+ 	OhioWriteReg(MIN_POWER_SETTING, 0x002);  /* 1W */
++#else
++	if (pd_reply_mode == 2) {
++		OhioWriteReg(MAX_VOLTAGE_SETTING, 0x32);  /* 5V, in 100mV */
++		OhioWriteReg(MAX_POWER_SETTING, 0x0f);  /* 7.5W, in 500mW */
++		OhioWriteReg(MIN_POWER_SETTING, 0x02);  /* 1W, in 500mW */
++		OhioWriteReg(AUTO_PD_MODE, OhioReadReg(AUTO_PD_MODE) | AUTO_PD_ENABLE);
++	}
+ #endif
+ }
+ 
+@@ -1124,6 +1163,9 @@
+ 
+ 		pdo_data.pd_list[i][0] = pdo_max_tmp;	// voltage (mV)
+ 		pdo_data.pd_list[i][1] = (int)((pdo_l_tmp & 0x3ff) * 10);  // current (mA)
++		/* never draw more than the chip asks for by itself */
++		if (pd_reply_mode == 2 && pdo_data.pd_list[i][1] > PD_AUTO_MAX_MA)
++			pdo_data.pd_list[i][1] = PD_AUTO_MAX_MA;
+ 
+ #if 0
+ 		if (pdo_max_tmp > pdo_max) {
+@@ -1288,11 +1330,22 @@
+ {
+ 	u8 *pdo = 0;
+ 	u8 ret = 1;
++	int i;
+ 	pdo = (u8 *) para;
+ 	if (para_len % 4 != 0)
+ 		return ret;
+ 	if (build_rdo_from_source_caps(para_len / 4, para)) {
++		if (pd_reply_mode == 2) {
++			pr_info("PD: left the answer to the chip\n");
++			return CMD_SUCCESS;
++		}
+ 		ret = interface_send_request();
++		for (i = 0; pd_reply_mode == 1 && i < PD_REPLY_RETRIES; i++) {
++			if (pd_reply_arrived())
++				break;
++			pr_info("PD: no response to our Request, sending it again\n");
++			ret = interface_send_request();
++		}
+ 		pr_debug("Snd RDO %x %x %x %x succ\n", pd_rdo[0], pd_rdo[1],
+ 			pd_rdo[2], pd_rdo[3]);
+ 	}

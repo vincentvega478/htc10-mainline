@@ -1,0 +1,18 @@
+diff --git a/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c b/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
+index 8af845b..3232aae 100644
+--- a/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
++++ b/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
+@@ -95,8 +95,11 @@ flush_submit_list(struct list_head *submit_list)
+         .cmdlist = (uintptr_t) cmds,
+         .numcmds = cmd_idx,
+         .cmdsize = sizeof(struct kgsl_command_object),
+-        .synclist = (uintptr_t) &sync,
+-        .syncsize = sizeof(struct kgsl_command_syncpoint),
++        /* 3.18 kernels return EINVAL for a sync list with a zero count, so
++         * leave the pointer and size empty when there is nothing to wait for.
++         */
++        .synclist = sync_fence.fd != -1 ? (uintptr_t) &sync : 0,
++        .syncsize = sync_fence.fd != -1 ? sizeof(struct kgsl_command_syncpoint) : 0,
+         .numsyncs = sync_fence.fd != -1 ? 1 : 0,
+     };
+ 

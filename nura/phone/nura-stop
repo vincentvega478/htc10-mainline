@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stop everything that runs from /nura and bring the status page back. The files stay in memory.
+for s in TERM KILL; do for d in /proc/[0-9]*; do [ "$(readlink $d/root)" = /nura ] && kill -$s ${d#/proc/}; done; sleep 2; done 2>/dev/null
+rm -f /run/nura.pid; (PATH=/usr/local/bin:$PATH setsid screen-status >/dev/null 2>&1 </dev/null &); echo stopped

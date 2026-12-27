@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: CC0-1.0
+# Front camera of the HTC 10. White points and colour matrices from HTC's camera files (libchromatix_*).
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      blackLevel: 4096
+  - Awb:
+      # Only white points the chip can really have; plain averaging ("grey") made rooms yellowish or bluish.
+      algorithm: bayes
+      AwbMode:
+        Auto:
+          lo: 2500
+          hi: 7500
+      priors:
+        - lux: 0
+          ct: [ 2000, 3000, 13000 ]
+          probability: [ 1.005, 1.0, 1.0 ]
+        - lux: 800
+          ct: [ 2000, 6000, 13000 ]
+          probability: [ 1.0, 1.01, 1.01 ]
+      transversePos: 0.03
+      transverseNeg: 0.03
+      colourGains:
+        - ct: 2300
+          gains: [ 1.1390, 3.4130 ]
+        - ct: 2850
+          gains: [ 1.3605, 2.9070 ]
+        - ct: 4000
+          gains: [ 1.7182, 2.2573 ]
+        - ct: 5000
+          gains: [ 2.0161, 1.8450 ]
+        - ct: 6500
+          gains: [ 2.2523, 1.5385 ]
+        - ct: 7500
+          gains: [ 2.3923, 1.4265 ]
+  - Ccm:
+      ccms:
+        - ct: 2850
+          ccm: [ 1.6510, -1.1860, 0.5350,
+                 -0.3123, 1.3107, 0.0017,
+                 -0.0253, -0.7523, 1.7777 ]
+        - ct: 4000
+          ccm: [ 1.6920, -0.5990, -0.0930,
+                 -0.2680, 1.4930, -0.2250,
+                 0.0120, -0.5470, 1.5350 ]
+        - ct: 6500
+          ccm: [ 1.7880, -0.8720, 0.0840,
+                 -0.2987, 1.3813, -0.0827,
+                 0.0620, -0.6600, 1.5980 ]
+  - Adjust:
+  - Agc:
+      # Needs our libcamera (src/libcamera): the original does not know this chip and changes only 4% per picture.
+      AeConstraintMode:
+        Normal:
+          lower:
+            qLo: 0.98
+            qHi: 1.0
+            yTarget: 0.5
+      AeExposureMode:
+        Normal:
+          # first longer exposure, then gain; short times first, so that moving things stay sharp
+          exposureTime: [ 10000, 20000, 33000 ]
+          gain: [ 2.0, 6.0, 16.0 ]
+...

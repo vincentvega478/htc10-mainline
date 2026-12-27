@@ -1,0 +1,62 @@
+clk: qcom: clk-cpu-8996: set the ACD up on its own cluster and leave the ACD leg while raising the rate
+
+Base: msm8996-mainline/linux, branch msm8996-stable-6.19.y, commit 1aed438cb5f49d7a61593f764d4a82f83b14114f (6.19.5)
+
+diff --git a/drivers/clk/qcom/clk-cpu-8996.c b/drivers/clk/qcom/clk-cpu-8996.c
+--- a/drivers/clk/qcom/clk-cpu-8996.c
++++ b/drivers/clk/qcom/clk-cpu-8996.c
+@@ -58,6 +58,7 @@
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <linux/regmap.h>
++#include <linux/smp.h>
+ #include <soc/qcom/kryo-l2-accessors.h>
+ 
+ #include <asm/cputype.h>
+@@ -542,15 +543,34 @@
+ 	spin_unlock_irqrestore(&qcom_clk_acd_lock, flags);
+ }
+ 
++static void acd_init_on_cpu(void *regmap)
++{
++	qcom_cpu_clk_msm8996_acd_init(regmap);
++}
++
+ static int cpu_clk_notifier_cb(struct notifier_block *nb, unsigned long event,
+ 			       void *data)
+ {
+ 	struct clk_cpu_8996_pmux *cpuclk = to_clk_cpu_8996_pmux_nb(nb);
+ 	struct clk_notifier_data *cnd = data;
+ 
++	/*
++	 * Raising the rate while the cluster runs from the ACD leg can leave
++	 * the ACD throttling the clock to one half for good. Do as the vendor
++	 * kernel does: leave the ACD leg for the raise and enter it again.
++	 */
++	bool raise_on_acd = cnd->old_rate >= DIV_2_THRESHOLD &&
++			    cnd->new_rate > cnd->old_rate;
++
+ 	switch (event) {
+ 	case PRE_RATE_CHANGE:
+-		qcom_cpu_clk_msm8996_acd_init(cpuclk->clkr.regmap);
++		/* The ACD registers belong to a cluster: use one of its CPUs */
++		if (smp_call_function_single(cpuclk == &pwrcl_pmux ? 0 : 2,
++					     acd_init_on_cpu, cpuclk->clkr.regmap, 1))
++			qcom_cpu_clk_msm8996_acd_init(cpuclk->clkr.regmap);
++
++		if (raise_on_acd)
++			clk_cpu_8996_pmux_set_parent(&cpuclk->clkr.hw, SMUX_INDEX);
+ 
+ 		/*
+ 		 * Avoid overvolting. clk_core_set_rate_nolock() walks from top
+@@ -570,6 +590,10 @@
+ 		if (cnd->new_rate < DIV_2_THRESHOLD &&
+ 		    cnd->old_rate > DIV_2_THRESHOLD)
+ 			clk_cpu_8996_pmux_set_parent(&cpuclk->clkr.hw, ACD_INDEX);
++		fallthrough;
++	case POST_RATE_CHANGE:
++		if (raise_on_acd)
++			clk_cpu_8996_pmux_set_parent(&cpuclk->clkr.hw, ACD_INDEX);
+ 		break;
+ 	default:
+ 		break;

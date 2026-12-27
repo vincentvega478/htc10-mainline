@@ -1,0 +1,6 @@
+# app-time.sh PROGRAM: how long until a program has opened and settled (no processor use for 0.4 s). Opens and closes it itself, no taps. X="NAME=value" is passed on to the program.
+A=${1:-gnome-calculator}; x=$(for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = phosh ] && echo $d; done | head -1); E=$(tr "\0" "\n" < $x/environ | grep -E "^(WAYLAND_DISPLAY|XDG_[A-Z_]*|DBUS_SESSION_BUS_ADDRESS|HOME|USER|GSK_RENDERER|GDK_[A-Z_]*|LANG|PATH|XCURSOR[A-Z_]*)=" | tr "\n" " ")
+pid() { for d in /proc/[0-9]*; do [ "$(readlink $d/exe 2>/dev/null)" = "/nura/usr/bin/$A" ] && echo ${d#/proc/}; done | head -1; }
+o=$(pid); [ -n "$o" ] && { echo "$A is already open: not measured"; exit 1; }
+t() { cut -d" " -f1 /proc/uptime; }; a=$(t); (chroot /nura su user -s /bin/sh -c "exec env $E $X $A" >/run/app.log 2>&1 &); l=-1; same=0; p=; while :; do sleep .1; [ -z "$p" ] && p=$(pid); [ -n "$p" ] && n=$(awk '{print $14+$15}' /proc/$p/stat 2>/dev/null) || n=; [ -n "$n" ] && [ "$n" -gt 20 ] && [ $((n-l)) -le 1 ] && same=$((same+1)) || same=0; l=${n:-0}; [ $same -ge 4 ] && break; [ $(awk "BEGIN{print ($(t)-$a>20)}") = 1 ] && { echo "$A did not settle in 20 s"; break; }; done
+echo "$A open after $(awk "BEGIN{printf \"%.1f\", $(t)-$a-0.5}") s, processor time $((l*10)) ms"; [ -n "$p" ] && kill $p; sleep 1

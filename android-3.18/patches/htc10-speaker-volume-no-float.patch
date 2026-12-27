@@ -1,0 +1,19 @@
+--- a/sound/soc/codecs/tfa/tfa_container.c
++++ b/sound/soc/codecs/tfa/tfa_container.c
+@@ -332,13 +332,13 @@
+ static enum Tfa98xx_Error tfaContWriteVstep(int dev_idx,  nxpTfaVolumeStep2File_t *vp, int vstep) 
+ {
+ 	enum Tfa98xx_Error err;
+-	float voldB = 0.0;
++	uint32_t voldB = 0;	/* bits of an IEEE single: no float registers in the kernel */
+ 	unsigned short vol;
+ 
+ 	if (vstep < vp->vsteps) {
+-		voldB = vp->vstep[vstep].attenuation;
++		memcpy(&voldB, (const uint8_t *)&vp->vstep[vstep] + offsetof(nxpTfaVolumeStep2_t, attenuation), sizeof(voldB));
+ 		/* vol = (unsigned short)(voldB / (-0.5f)); */
+-		vol = (unsigned short)(-2 * float_to_int(*((uint32_t *)&voldB)));
++		vol = (unsigned short)(-2 * float_to_int(voldB));
+ 		if (vol > 255)	/* restricted to 8 bits */
+ 			vol = 255;
+ 

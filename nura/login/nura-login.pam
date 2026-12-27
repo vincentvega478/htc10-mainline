@@ -1,0 +1,2 @@
+# Session of the desktop (nura-login): registers it with the login service. "optional": without it the desktop starts anyway.
+session optional pam_elogind.so class=user type=wayland

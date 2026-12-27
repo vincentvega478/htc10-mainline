@@ -1,0 +1,45 @@
+#!/bin/sh
+# Bluetooth for Nura on test 14; started by nura-start. Log: /run/bluetooth.log
+# The chip is part of the Wi-Fi chip (BCM4359) and hangs on serial port 2. The kernel's own driver (hci_uart) gives it HTC's program
+# (fw/*.hcd); bluetoothd in Nura does the rest (Settings, pairing). Pairings are stored in /nura/var/lib/bluetooth.
+# If the phone crashes while this starts, the mark "starting" stays and Bluetooth is left off next time:
+# remove /nura/htc10/bluetooth/starting to try again. A file "off" in the same folder switches it off for good.
+H=/nura/htc10/bluetooth; S=/nura/htc10/sound; P=/sys/bus/platform/devices/7570000.bt-serial; D=/nura/usr/lib/bluetooth/bluetoothd
+exec >>/run/bluetooth.log 2>&1; say() { echo "$(date +%T) $*"; echo "htc10: bluetooth: $*" > /dev/kmsg; }
+[ "$(uname -r)" = 6.19.5-htc10-test14 ] || { say "these modules are for test 14 only"; exit 1; }
+[ -e $H/off ] && exit
+daemon() { # one at a time, only while Nura runs; when it ends (Nura stopped), so does this
+ [ -x $D ] || { say "bluetoothd is missing"; return; }
+ i=0; until [ -S /nura/run/dbus/system_bus_socket ] || [ $i -ge 30 ]; do sleep 1; i=$((i+1)); done
+ for p in /proc/[0-9]*; do [ "$(readlink $p/exe)" = $D ] && { say "already running"; return; }; done
+ cp $H/htc10.conf /nura/etc/bluetooth/; cd /; setsid chroot /nura ${D#/nura} -n -f /etc/bluetooth/htc10.conf >/run/bluetoothd.log 2>&1 </dev/null &
+ say "bluetoothd started"
+}
+[ -e /sys/class/bluetooth/hci0 ] && { daemon; exit; }
+[ -e $H/starting ] && { say "left off: the last start did not finish ($(cat $H/starting))"; exit 1; }
+# After the sensors, because dtlive can only be loaded once at a time and a crash can be told apart. After 200 s go on anyway.
+i=0; until [ -e /nura/htc10/sensors/off ] || [ ! -x /nura/htc10/sensors/sensor-start ] || grep -qE "values to Nura|failed|left off|missing|no answer|only" /run/sensors.log 2>/dev/null || [ $i -ge 200 ]; do sleep 1; i=$((i+1)); done; sleep 1
+date > $H/starting; sync
+mkdir -p /lib/firmware/brcm; for f in $H/fw/*.hcd; do ln -sf $f /lib/firmware/brcm/${f##*/}; done; ln -sf $H/ko/htc10-bt.dtbo /lib/firmware/htc10-bt.dtbo
+for m in rfkill bluetooth btbcm hci_uart rfcomm bnep hid hid-generic uhid hidp; do
+ [ -d /sys/module/$(echo $m | tr - _) ] || insmod $H/ko/$m.ko || say "$m failed"
+done
+[ -e $P ] || insmod $S/ko/dtlive.ko overlay=htc10-bt.dtbo 2>/dev/null; [ -e $P ] || { say "wiring failed"; exit 1; } # dtlive never stays loaded
+i=0; while [ ! -e /sys/class/bluetooth/hci0 ] && [ $i -lt 20 ]; do sleep 0.5; i=$((i+1)); done
+[ -e /sys/class/bluetooth/hci0 ] || { say "failed: the chip was not found"; exit 1; }
+say "chip found"
+# Without this all HTC 10 have the same address, the one from the chip's program. The phone's own one comes from the boot loader; do not write it to a log.
+A=$(hexdump -ve '1/1 "%02x:"' /proc/device-tree/calibration_data/bt_flash 2>/dev/null | cut -c1-17)
+mg() { (sleep 1) | timeout 5 chroot /nura btmgmt "$@" 2>&1; }
+listed() { i=0; until mg info | grep -qi "addr $1" || [ $i -ge 5 ]; do sleep 1; i=$((i+1)); done; [ $i -lt 5 ]; }
+own() { # the kernel lets the chip run for 2 s after its setup; an address given in that time makes the chip disappear from the list
+ listed .. || return; sleep $1; mg --index 0 public-addr $A | grep -q complete && listed $A
+}
+case $A in
+ ??:??:??:??:??:??) own 3 || { say "again, more slowly"; rmmod hci_uart; insmod $H/ko/hci_uart.ko; own 8; } && say "own address set" || say "own address not accepted";;
+ *) say "no own address found";;
+esac
+# Switched off by the user before the last clean restart (before-down writes that down)?
+[ "$(cat $H/blocked 2>/dev/null)" = 1 ] && for r in /sys/class/rfkill/*; do [ "$(cat $r/name)" = hci0 ] && echo 1 > $r/soft && say "stays switched off, as before the restart"; done
+daemon
+sleep 10; rm -f $H/starting; sync

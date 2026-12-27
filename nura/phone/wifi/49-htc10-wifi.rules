@@ -1,0 +1,5 @@
+// Nura on the HTC 10 has no proper login session, so the usual rule (active session + plugdev) never fits: allow its one user to handle networks.
+polkit.addRule(function(action, subject) {
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 && subject.user === "user")
+        return polkit.Result.YES;
+});

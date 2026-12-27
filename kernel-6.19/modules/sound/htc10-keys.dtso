@@ -1,0 +1,24 @@
+/dts-v1/;
+/plugin/;
+/* Volume keys. 0x34 = pins of the processor (phandle of test 14's board file). */
+/ {
+	fragment@0 {
+		target-path = "/soc@0/pinctrl@1010000";
+		__overlay__ {
+			volume_keys: volume-keys-state { pins = "gpio121", "gpio126"; function = "gpio"; drive-strength = <2>; bias-pull-up; };
+		};
+	};
+	fragment@1 {
+		target-path = "/soc@0";
+		__overlay__ {
+			volume-keys {
+				compatible = "gpio-keys";
+				label = "htc-volume-keys";
+				pinctrl-names = "default";
+				pinctrl-0 = <&volume_keys>;
+				key-up { label = "Volume up"; gpios = <0x34 126 1>; linux,code = <115>; debounce-interval = <20>; };
+				key-down { label = "Volume down"; gpios = <0x34 121 1>; linux,code = <114>; debounce-interval = <20>; };
+			};
+		};
+	};
+};

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Show a NetworkManager log without network names and hardware addresses: log-hidden FILE [PATTERN]
+{ cat /etc/wpa.conf; echo "=====LOG====="; cat $1; } | chroot /nura python3 -I -c '
+import sys,re
+a,b=sys.stdin.read().split("=====LOG=====",1); n=sorted(re.findall(r"(?m)^\s*ssid=\"(.*)\"\s*$",a),key=len,reverse=True)
+for l in b.split("\n"):
+    for x in n: l=l.replace(x,"<net>")
+    l=re.sub(r"(?i)([0-9a-f]{2}:){5}[0-9a-f]{2}","<mac>",l)
+    if re.search(sys.argv[1] if len(sys.argv)>1 else ".",l): print(re.sub(r"^.*?\[[0-9.]+\] ","",l)[:220])
+' ${2:+"$2"}

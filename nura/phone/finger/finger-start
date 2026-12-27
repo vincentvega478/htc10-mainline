@@ -1,0 +1,25 @@
+#!/bin/sh
+# Home button (fingerprint sensor) for Nura on test 14; started by nura-start. Log: /run/finger.log
+# Order: sensor power line and driver (htcfp), then the sensor processor, which gets its settings from fw/sns.reg.
+# If the phone crashes while this starts, the mark "starting" stays and the home button is left off next time:
+# remove /nura/htc10/finger/starting to try again. A file "off" in the same folder switches it off for good.
+H=/nura/htc10/finger; S=/nura/htc10/sound; T=/sys/bus/platform/devices/soc@0:fingerprint/status
+exec >>/run/finger.log 2>&1; say() { echo "$(date +%T) $*"; echo "htc10: home button: $*" > /dev/kmsg; }
+[ "$(uname -r)" = 6.19.5-htc10-test14 ] || { say "these drivers are for test 14 only"; exit 1; }
+[ -e $H/off ] && exit
+[ -d /sys/module/htcfp ] && { say "already on: $(cat $T)"; exit; }
+[ -e $H/starting ] && { say "left off: the last start did not finish ($(cat $H/starting))"; exit 1; }
+# The sound uses the same drivers and goes first; without sound go on after 75 s.
+i=0; while { [ -e $S/starting ] || [ ! -e /proc/asound/card0 ]; } && [ $i -lt 75 ]; do sleep 1; i=$((i+1)); done
+date > $H/starting; sync
+mkdir -p /lib/firmware/qcom/sensors; for f in $H/fw/*; do [ -e /lib/firmware/${f##*/} ] || ln -s $f /lib/firmware/; done
+[ -e /lib/firmware/qcom/sensors/sns.reg ] || ln -s $H/fw/sns.reg /lib/firmware/qcom/sensors/sns.reg
+while read g m; do case $m in soundcore|snd*|q6*|apr) continue;; esac; [ -d /sys/module/$m ] || insmod $S/ko/$m.ko || { say "$m failed"; exit 1; }; done < $S/order
+part() { [ -e /sys/bus/platform/devices/$2 ] || insmod $S/ko/dtlive.ko overlay=$1 2>/dev/null; [ -e /sys/bus/platform/devices/$2 ] || { say "$1 failed"; exit 1; }; } # dtlive never stays loaded
+[ -d /sys/module/qcom_sns_reg ] || insmod $H/ko/qcom_sns_reg.ko || { say "qcom_sns_reg failed"; exit 1; }
+part htc10-fp.dtbo soc@0:fingerprint
+insmod $H/ko/htcfp.ko || { say "htcfp failed"; exit 1; }
+part htc10-slpi.dtbo 1c00000.slpi-htc
+i=0; while ! grep -q "waiting for a finger" $T && [ $i -lt 60 ]; do sleep 0.5; i=$((i+1)); done
+say "$(cat $T)"
+sleep 20; rm -f $H/starting; sync

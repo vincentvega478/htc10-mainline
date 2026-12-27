@@ -1,0 +1,10 @@
+#!/bin/sh
+# storage-write on|off: open or close the kernel's write lock for p63 (nothing opens the other partitions).
+say() { echo "<5>htc10: storage: $*" > /dev/kmsg; echo "$*"; }
+C=/sys/block/mmcblk0; P=/sys/module/mmc_core/parameters/htc_p63_write
+case "$1" in on) v=Y r=0;; off) v=N r=1;; *) echo "p63 may be written: $(cat $P)"; exit;; esac
+[ -e $C ] || { say "storage is not on yet"; exit 1; }
+if [ $1 = on ]; then
+  [ "$(cat $C/mmcblk0p63/start) $(cat $C/mmcblk0p63/size) $(sed -n s/PARTNAME=//p $C/mmcblk0p63/uevent)" = "9469952 50888704 userdata" ] || { say "p63 is not where it should be: stopped"; exit 1; }
+else grep -q '^/dev/mmcblk0p63 ' /proc/mounts && { say "p63 is mounted: unmount it first"; exit 1; }; sync; fi
+echo $r > $C/force_ro; echo $v > $P; n=0; for p in $C/mmcblk0p*; do [ "$(cat $p/ro)" = 1 ] || n="$n $(basename $p)"; done; say "writing $1; open now:${n#0}"

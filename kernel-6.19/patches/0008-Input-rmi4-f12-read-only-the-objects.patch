@@ -1,0 +1,23 @@
+Input: rmi4 - F12: read only the touch objects (41 ms per touch otherwise)
+
+Base: msm8996-mainline/linux, branch msm8996-stable-6.19.y, commit 1aed438cb5f49d7a61593f764d4a82f83b14114f (6.19.5)
+
+diff --git a/drivers/input/rmi4/rmi_f12.c b/drivers/input/rmi4/rmi_f12.c
+--- a/drivers/input/rmi4/rmi_f12.c
++++ b/drivers/input/rmi4/rmi_f12.c
+@@ -543,6 +543,15 @@
+ 		data_offset += item->reg_size;
+ 	}
+ 
++	/*
++	 * HTC 10: the S3708AR has about 1.8 KiB of data registers. Reading them
++	 * all for every touch takes 41 ms on the 400 kHz bus. Only the objects
++	 * (data1) are used, so stop there.
++	 */
++	if (f12->data1 && !drvdata->attn_data.data &&
++	    f12->data1_offset + f12->data1->reg_size < sensor->pkt_size)
++		sensor->pkt_size = f12->data1_offset + f12->data1->reg_size;
++
+ 	/* allocate the in-kernel tracking buffers */
+ 	sensor->tracking_pos = devm_kcalloc(&fn->dev,
+ 			sensor->nbr_fingers, sizeof(struct input_mt_pos),

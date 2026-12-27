@@ -1,0 +1,26 @@
+/dts-v1/;
+/plugin/;
+/* Home button (fingerprint sensor) for the running test 14. 0x34 = pins of the processor. */
+/ {
+	fragment@0 {
+		target-path = "/soc@0/pinctrl@1010000";
+		__overlay__ {
+			fp_pins: fingerprint-state {
+				reset-pins { pins = "gpio131"; function = "gpio"; drive-strength = <2>; bias-disable; };
+				irq-pins { pins = "gpio86"; function = "gpio"; drive-strength = <2>; bias-pull-down; };
+			};
+		};
+	};
+	fragment@1 {
+		target-path = "/soc@0";
+		__overlay__ {
+			fingerprint {
+				compatible = "htc,pme-fingerprint";
+				pinctrl-names = "default";
+				pinctrl-0 = <&fp_pins>;
+				reset-gpios = <0x34 131 1>;
+				irq-gpios = <0x34 86 0>;
+			};
+		};
+	};
+};

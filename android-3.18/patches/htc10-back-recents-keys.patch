@@ -1,0 +1,69 @@
+--- a/include/linux/input/cypress_cap.h
++++ b/include/linux/input/cypress_cap.h
+@@ -21,7 +21,10 @@
+ #define CS_FG_TH_START_REG		0x30
+ #define CS_NS_TH_START_REG		0x33
+ 
+-#define SUPPORT_CYPRESS_FW_UPDATE
++#define CS_LENGTH_ID			5
++#define CS_LENGTH_CHECKSUM		CS_LENGTH_ID + 1
++
++/* SUPPORT_CYPRESS_FW_UPDATE is off on purpose: nothing may rewrite the button chip's firmware. */
+ 
+ #ifdef SUPPORT_CYPRESS_FW_UPDATE
+ #define SCNx8 "hhx"
+@@ -30,8 +33,6 @@
+ #define TRANSFER_HEADER_SIZE		11
+ #define MAX_TRANDSFER_SIZE		64
+ 
+-#define CS_LENGTH_ID			5
+-#define CS_LENGTH_CHECKSUM		CS_LENGTH_ID + 1
+ 
+ #define MAX_COMMAND_SIZE		512
+ #define CMD_START			0x01
+--- a/drivers/input/touchscreen/cypress_cap.c
++++ b/drivers/input/touchscreen/cypress_cap.c
+@@ -2110,8 +2110,8 @@
+ 		goto err_init_sensor_failed;
+ 	}
+ 
+-	if ((strcmp(htc_get_bootmode(), "offmode_charging") == 0)
+-		|| (strcmp(htc_get_bootmode(), "recovery") == 0)) {
++	/* Linux always looks like recovery mode here, so keep the buttons working in it. */
++	if (strcmp(htc_get_bootmode(), "offmode_charging") == 0) {
+ 		pr_info("%s mode. Set touch chip to sleep mode and skip touch driver probe\n", htc_get_bootmode());
+ 		if (cs->cs_bootloader_mode == 0)
+ 			cypress_set_sleep_mode(cs, 1);
+@@ -2236,10 +2236,12 @@
+ err_input_dev_alloc_failed:
+ err_off_mode:
+ err_init_sensor_failed:
++#ifdef SUPPORT_CYPRESS_FW_UPDATE
+ 	if (cs->fw_update_data != NULL) {
+ 		cypress_fw_update_free_data(cs->fw_update_data);
+ //		cypress_fw_update_deinit(cs->fw_update_data);
+ 	}
++#endif
+ 	if (pdata->cap_pinctrl)
+ 		cypress_cap_pinctrl_select(&client->dev, 0);
+ 	cypress_cap_pinctrl_deinit(&client->dev);
+@@ -2442,7 +2444,9 @@
+ static void __init cypress_cap_init_async(void *unused, async_cookie_t cookie)
+ {
+ 	pr_info("%s: +++++\n", __func__);
++#ifdef SUPPORT_CYPRESS_FW_UPDATE
+ 	i2c_add_driver(&cypress_fw_update_driver);
++#endif
+ 	i2c_add_driver(&cypress_cap_driver);
+ 	pr_info("%s: -----\n", __func__);
+ }
+@@ -2457,7 +2461,9 @@
+ static void __exit cypress_cap_exit(void)
+ {
+ 	i2c_del_driver(&cypress_cap_driver);
++#ifdef SUPPORT_CYPRESS_FW_UPDATE
+ 	i2c_del_driver(&cypress_fw_update_driver);
++#endif
+ }
+ 
+ module_init(cypress_cap_init);

@@ -1,0 +1,5 @@
+#!/bin/bash
+# Xvfb with DRI3 for the HTC 10. Output: src/build-xvfb/hw/vfb/Xvfb. Log: build-xvfb.log
+cd ~/htc10-linux; rm -f build-xvfb.done; F=/usr/share/fonts
+bash alp.sh "cd /src/xorg-server-21.1.26 && ([ -f /src/build-xvfb/build.ninja ] || CFLAGS='-O2 -Wno-error=array-bounds' LDFLAGS='-Wl,-z,lazy' meson setup /src/build-xvfb --prefix=/usr --buildtype=release -Dxorg=false -Dxephyr=false -Dglamor=false -Dxnest=false -Dxvfb=true -Dxwin=false -Ddefault_font_path=$F/misc,$F/100dpi:unscaled,$F/75dpi:unscaled,$F/TTF,$F/Type1 -Dglx=true -Dxdmcp=true -Dxdm-auth-1=true -Dxcsecurity=true -Dsecure-rpc=false -Dipv6=true -Dxkb_dir=/usr/share/X11/xkb -Dxkb_output_dir=/var/lib/xkb -Dlisten_tcp=false -Dudev=false -Dudev_kms=false -Dhal=false -Dsystemd_logind=false -Ddri1=false -Ddri2=false -Ddri3=true -Dpciaccess=false -Dint10=false -Ddrm=true) && ninja -C /src/build-xvfb -j3 hw/vfb/Xvfb && strip -o /src/build-xvfb/Xvfb.stripped /src/build-xvfb/hw/vfb/Xvfb" > build-xvfb.log 2>&1
+echo "exit $?" > build-xvfb.done

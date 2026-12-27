@@ -1,0 +1,7 @@
+#!/bin/sh
+# nura-bench RENDERER SCALE: restart Phosh that way, open the calculator, swipe home; count pictures per second.
+cd /root/nura; sh nura-stop >/dev/null 2>&1; sh nura-start $1 $2 >/dev/null; grep -q debugfs /proc/mounts || mount -t debugfs d /sys/kernel/debug; sleep 13; cp tap.py /nura/tmp/
+grep -q " /nura/sys/kernel/debug " /proc/mounts || mount --bind /sys/kernel/debug /nura/sys/kernel/debug
+for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = phoc ] && C=${d#/proc/}; done; [ -n "$C" ] || { echo "$1: phoc did not start"; exit 1; }; j() { awk '{print $14+$15}' /proc/$C/stat; }
+r() { a=$(j); o=$(chroot /nura python3 /tmp/tap.py "$@"); echo "$o, phoc CPU $((($(j)-a)*10)) ms"; }; g() { chroot /nura su user -s /bin/sh -c "XDG_RUNTIME_DIR=/run/user/10000 WAYLAND_DISPLAY=wayland-0 grim -s 1 /tmp/b-$1.png"; }
+echo "== $1 scale $2, input files open: $(ls -l /proc/$C/fd | grep -c /dev/input)"; r tap 170 ${3:-560}; sleep 3; g $1-$2-app; r swipe 720 2550 720 900 5000; g $1-$2-home; free -m | awk '/Mem/{print $7" MB free"}'

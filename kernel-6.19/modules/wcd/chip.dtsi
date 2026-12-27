@@ -1,0 +1,82 @@
+/*
+ * Sound chip WCD9335 (microphones, headphone jack) on the SLIMbus of the sound processor, for the running test 14.
+ * Included by src/sound/htc10-sound.dtso (the real wiring) and htc10-live.dtso (for trying).
+ * Phandles of its board file: 0x34 pins, 0x44 pins of PM8994, 0x1d rpm clocks (10 = BB_CLK1, 46 = DIV_CLK1),
+ * 0x17 supply s4 (1.8 V), 0xa7 DMA of the bus. slim-ngd@91c0000 there is the same block, switched off.
+ */
+/ {
+	fragment@10 {
+		target-path = "/soc@0/pinctrl@1010000";
+		__overlay__ {
+			wcd_pins: wcd-pins-state {
+				reset-pins { pins = "gpio64"; function = "gpio"; drive-strength = <16>; bias-pull-down; output-high; };
+				intr-pins { pins = "gpio54"; function = "gpio"; drive-strength = <2>; bias-pull-down; };
+			};
+		};
+	};
+	fragment@11 {
+		target-path = "/soc@0/spmi@400f000/pmic@0/gpio@c000";
+		__overlay__ {
+			wcd_mclk_pin: wcd-mclk-state { pins = "gpio15"; function = "func1"; power-source = <2>; };
+		};
+	};
+	fragment@12 {
+		target-path = "/soc@0/dma-controller@9184000";
+		__overlay__ { status = "okay"; };
+	};
+	fragment@13 {
+		target-path = "/soc@0";
+		__overlay__ {
+			wcd_mclk: wcd-mclk {
+				compatible = "gpio-gate-clock";
+				pinctrl-names = "default";
+				pinctrl-0 = <&wcd_mclk_pin>;
+				#clock-cells = <0>;
+				clocks = <0x1d 46>;
+				enable-gpios = <0x44 15 0>;
+			};
+			slim-bus@91c0000 {
+				compatible = "qcom,slim-ngd-v1.5.0";
+				reg = <0x091c0000 0x2c000>;
+				interrupts = <0 163 4>;
+				dmas = <0xa7 3>, <0xa7 4>;
+				dma-names = "rx", "tx";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				slim@1 {
+					reg = <1>;
+					#address-cells = <2>;
+					#size-cells = <0>;
+					/* The codec's driver needs tas-ifd to exist already; an overlay adds children in reverse, so it stands last. */
+					wcd9335: codec@1,0 {
+						compatible = "slim217,1a0";
+						reg = <1 0>;
+						clock-names = "mclk", "slimbus";
+						clocks = <&wcd_mclk>, <0x1d 10>;
+						interrupt-parent = <0x34>;
+						interrupts = <54 4>;
+						interrupt-names = "intr1";
+						interrupt-controller;
+						#interrupt-cells = <1>;
+						pinctrl-names = "default";
+						pinctrl-0 = <&wcd_pins>;
+						reset-gpios = <0x34 64 1>;
+						slim-ifc-dev = <&wcd_ifd>;
+						#sound-dai-cells = <1>;
+						vdd-buck-supply = <0x17>;
+						vdd-buck-sido-supply = <0x17>;
+						vdd-tx-supply = <0x17>;
+						vdd-rx-supply = <0x17>;
+						vdd-io-supply = <0x17>;
+						/* HTC's voltages for the microphones: 2.2 V, headset 1.8 V */
+						qcom,micbias1-microvolt = <2200000>;
+						qcom,micbias2-microvolt = <1800000>;
+						qcom,micbias3-microvolt = <2200000>;
+						qcom,micbias4-microvolt = <2200000>;
+					};
+					wcd_ifd: tas-ifd@0,0 { compatible = "slim217,1a0"; reg = <0 0>; };
+				};
+			};
+		};
+	};
+};

@@ -1,0 +1,42 @@
+remoteproc: let it be built as modules (sound and sensor processors, loaded live on test 14)
+
+Base: msm8996-mainline/linux, branch msm8996-stable-6.19.y, commit 1aed438cb5f49d7a61593f764d4a82f83b14114f (6.19.5)
+
+diff --git a/drivers/remoteproc/Kconfig b/drivers/remoteproc/Kconfig
+--- a/drivers/remoteproc/Kconfig
++++ b/drivers/remoteproc/Kconfig
+@@ -2,7 +2,7 @@
+ menu "Remoteproc drivers"
+ 
+ config REMOTEPROC
+-	bool "Support for Remote Processor subsystem"
++	tristate "Support for Remote Processor subsystem"
+ 	depends on HAS_DMA
+ 	select CRC32
+ 	select FW_LOADER
+diff --git a/drivers/remoteproc/remoteproc_virtio.c b/drivers/remoteproc/remoteproc_virtio.c
+--- a/drivers/remoteproc/remoteproc_virtio.c
++++ b/drivers/remoteproc/remoteproc_virtio.c
+@@ -591,11 +591,13 @@
+ }
+ 
+ /* Platform driver */
+-static struct platform_driver rproc_virtio_driver = {
++static struct platform_driver __maybe_unused rproc_virtio_driver = {
+ 	.probe		= rproc_virtio_probe,
+ 	.remove		= rproc_virtio_remove,
+ 	.driver		= {
+ 		.name	= "rproc-virtio",
+ 	},
+ };
++#ifndef MODULE	/* one init per module; the Qualcomm DSPs have no virtio devices */
+ builtin_platform_driver(rproc_virtio_driver);
++#endif
+diff --git a/drivers/remoteproc/remoteproc_core.c b/drivers/remoteproc/remoteproc_core.c
+--- a/drivers/remoteproc/remoteproc_core.c
++++ b/drivers/remoteproc/remoteproc_core.c
+@@ -2787,3 +2787,4 @@
+ module_exit(remoteproc_exit);
+ 
+ MODULE_DESCRIPTION("Generic Remote Processor Framework");
++MODULE_LICENSE("GPL");

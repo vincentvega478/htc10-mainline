@@ -1,0 +1,7 @@
+#!/bin/sh
+# Fill the screen with 8 colour bars (white yellow cyan green magenta red blue black), 32 bits per pixel, as a picture test.
+W=$(cut -d, -f1 /sys/class/graphics/fb0/virtual_size); L=$(cat /sys/class/graphics/fb0/stride); [ "$(cat /sys/class/graphics/fb0/bits_per_pixel)" = 32 ] || { echo "not 32 bits per pixel"; exit 1; }
+b=$((W/8)); f=/tmp/line; : > $f
+for c in '\377\377\377\377' '\000\377\377\377' '\377\377\000\377' '\000\377\000\377' '\377\000\377\377' '\000\000\377\377' '\377\000\000\377' '\000\000\000\377'; do s=; i=0; while [ $i -lt $b ]; do s=$s$c; i=$((i+1)); done; printf "$s" >> $f; done
+truncate -s $L $f; i=0; : > /tmp/block; while [ $i -lt 64 ]; do cat $f; i=$((i+1)); done > /tmp/block
+i=0; while [ $i -lt 40 ]; do cat /tmp/block; i=$((i+1)); done > /dev/fb0; echo "bars drawn"

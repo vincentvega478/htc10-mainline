@@ -1,0 +1,20 @@
+--- a/drivers/htc_debug/stability/helper_funcs.c
++++ b/drivers/htc_debug/stability/helper_funcs.c
+@@ -27,10 +27,15 @@
+ HTC_DEFINE_HELPER_FUNC("radioflagex2", get_radio_ex2_flag);
+ HTC_DEFINE_HELPER_FUNC("cpumask", get_cpumask_flag);
+ 
+-static char bootmode[64] = "";
++/*
++ * Linux on the HTC 10: report every start except off-mode charging as
++ * "recovery", so HTC's touch and button firmware updaters never run.
++ */
++static char bootmode[64] = "recovery";
+ static int __init htc_parse_android_bootmode(char *str)
+ {
+-	snprintf(bootmode, sizeof(bootmode), str);
++	if (str && !strcmp(str, "offmode_charging"))
++		strlcpy(bootmode, str, sizeof(bootmode));
+ 	return 0;
+ }early_param("androidboot.mode", htc_parse_android_bootmode);
+ 

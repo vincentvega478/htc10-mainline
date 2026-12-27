@@ -1,0 +1,61 @@
+drm/msm: dual DSI command mode on msm8996: split display, picture start interrupt, high speed timeout, power-off order
+
+Base: msm8996-mainline/linux, branch msm8996-stable-6.19.y, commit 1aed438cb5f49d7a61593f764d4a82f83b14114f (6.19.5)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_1_7_msm8996.h b/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_1_7_msm8996.h
+--- a/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_1_7_msm8996.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_1_7_msm8996.h
+@@ -43,9 +43,18 @@
+ 	{
+ 		.name = "ctl_0", .id = CTL_0,
+ 		.base = 0x1000, .len = 0x64,
++		.features = BIT(DPU_CTL_SPLIT_DISPLAY),
++		/*
++		 * HTC 10: no CTL start interrupt here, and CTL_START reads as 0.
++		 * Ping-pong 0's write pointer interrupt (line 0) fires when a
++		 * command mode panel starts to receive a picture. Without it the
++		 * flip is only reported after 15.2 ms and every second TE is lost.
++		 */
++		.intr_start = DPU_IRQ_IDX(MDP_SSPP_TOP0_INTR, 16),
+ 	}, {
+ 		.name = "ctl_1", .id = CTL_1,
+ 		.base = 0x1200, .len = 0x64,
++		.features = BIT(DPU_CTL_SPLIT_DISPLAY),
+ 	}, {
+ 		.name = "ctl_2", .id = CTL_2,
+ 		.base = 0x1400, .len = 0x64,
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -817,6 +817,16 @@
+ 		data |= DSI_CMD_CFG1_INSERT_DCS_COMMAND;
+ 		dsi_write(msm_host, REG_DSI_CMD_CFG1, data);
+ 
++		/*
++		 * In burst mode a whole frame is one high speed transfer. The
++		 * reset default ends it after 65535 escape clocks (3.4 ms),
++		 * a 1440x2560 frame takes 16 ms. Allow 27 ms: 64776 units of
++		 * 8 escape clocks, the value of the vendor kernel.
++		 */
++		dsi_write(msm_host, REG_DSI_HS_TIMER_CTRL,
++			  DSI_HS_TIMER_CTRL_HS_TX_TO(0xfd08) |
++			  DSI_HS_TIMER_CTRL_TIMER_RESOLUTION(3));
++
+ 		if (cfg_hnd->major == MSM_DSI_VER_MAJOR_6G) {
+ 			data = dsi_read(msm_host, REG_DSI_CMD_MODE_MDP_CTRL2);
+ 
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_manager.c b/drivers/gpu/drm/msm/dsi/dsi_manager.c
+--- a/drivers/gpu/drm/msm/dsi/dsi_manager.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_manager.c
+@@ -274,9 +274,10 @@
+ 	if (is_bonded_dsi && !IS_MASTER_DSI_LINK(id))
+ 		return;
+ 
+-	msm_dsi_host_power_off(host);
++	/* The clocks of DSI1 come from the PLL of DSI0: stop them first. */
+ 	if (is_bonded_dsi && msm_dsi1)
+ 		msm_dsi_host_power_off(msm_dsi1->host);
++	msm_dsi_host_power_off(host);
+ 
+ 	dsi_mgr_phy_disable(id);
+ }

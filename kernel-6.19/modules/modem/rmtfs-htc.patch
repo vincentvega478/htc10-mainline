@@ -1,0 +1,25 @@
+--- a/storage.c	2026-12-26 00:42:10.708201279 -0500
++++ b/storage.c	2026-12-26 00:42:10.724306229 -0500
+@@ -8,7 +8,7 @@
+ #include <unistd.h>
+ #include "rmtfs.h"
+ 
+-#define MAX_CALLERS 10
++#define MAX_CALLERS 20
+ #define STORAGE_MAX_SIZE (16 * 1024 * 1024)
+ 
+ #define BY_PARTLABEL_PATH "/dev/disk/by-partlabel"
+@@ -41,6 +41,13 @@
+ 	{ "/boot/modem_fs2", "modem_fs2", "modemst2" },
+ 	{ "/boot/modem_fsc", "modem_fsc", "fsc" },
+ 	{ "/boot/modem_fsg", "modem_fsg", "fsg" },
++	/* HTC: settings of the radio parts; without them the modem stops at once */
++	{ "/boot/rfg_0", "rfg_0", "rfg_0" },
++	{ "/boot/rfg_1", "rfg_1", "rfg_1" },
++	{ "/boot/rfg_2", "rfg_2", "rfg_2" },
++	{ "/boot/rfg_3", "rfg_3", "rfg_3" },
++	{ "/boot/rfg_4", "rfg_4", "rfg_4" },
++	{ "/boot/rfg_8", "rfg_8", "rfg_8" },
+ 	{ "/boot/modem_study", "modem_study", "study" },
+ 	{ "/boot/modem_tunning", "modem_tunning", "tunning" },
+ 	{ "/boot/modem_tng", "modem_tng", "tunning" },

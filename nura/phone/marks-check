@@ -1,0 +1,10 @@
+#!/bin/sh
+# The marks (speed-trying, driver-trying, sound/finger/camera/sensors/bluetooth starting) say that the last start crashed. But if the phone was restarted cleanly
+# in the middle of it, nothing crashed: take them away. before-down leaves the note "clean-down" at every clean restart. (The last line of the kept
+# kernel log was used before; it is sometimes missing, because the log keeper is stopped right after it.)
+# Once per start of the phone, first thing in "start", before anything looks at the marks.
+[ -e /run/marks-checked ] && exit 0; touch /run/marks-checked; H=/nura/htc10
+[ -e $H/clean-down ] || exit 0; rm -f $H/clean-down
+for m in speed-trying driver-trying sound/starting finger/starting camera/starting sensors/starting bluetooth/starting; do
+ [ -e $H/$m ] && { rm -f $H/$m; echo "$m: the last start was only cut short by a clean restart"; }
+done; sync; exit 0

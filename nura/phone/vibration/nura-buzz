@@ -1,0 +1,6 @@
+#!/bin/sh
+# nura-buzz: the touch buttons and the home button vibrate (htcvib.ko does that by itself), but not while Nura's feedback is set to silent. Runs in the session.
+P=/sys/module/htcvib/parameters/button_mv; MV=1160
+[ -w $P ] || { echo "no vibration driver, or not allowed"; exit 0; }
+set_to() { case $1 in *silent*) echo 0 > $P;; *) echo $MV > $P;; esac; }
+gsettings monitor org.sigxcpu.feedbackd profile | { set_to "$(gsettings get org.sigxcpu.feedbackd profile)"; while read -r l; do set_to "$l"; done; }

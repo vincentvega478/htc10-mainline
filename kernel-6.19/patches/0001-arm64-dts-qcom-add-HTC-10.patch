@@ -1,0 +1,809 @@
+arm64: dts: qcom: msm8996: add the HTC 10 (pme)
+
+Base: msm8996-mainline/linux, branch msm8996-stable-6.19.y, commit 1aed438cb5f49d7a61593f764d4a82f83b14114f (6.19.5)
+
+diff --git a/arch/arm64/boot/dts/qcom/Makefile b/arch/arm64/boot/dts/qcom/Makefile
+--- a/arch/arm64/boot/dts/qcom/Makefile
++++ b/arch/arm64/boot/dts/qcom/Makefile
+@@ -103,7 +103,7 @@
+ dtb-$(CONFIG_ARCH_QCOM)	+= msm8994-sony-xperia-kitakami-satsuki.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= msm8994-sony-xperia-kitakami-sumire.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= msm8994-sony-xperia-kitakami-suzuran.dtb
+-dtb-$(CONFIG_ARCH_QCOM)	+= msm8996-mtp.dtb
++dtb-$(CONFIG_ARCH_QCOM)	+= msm8996-htc-pme.dtb msm8996-mtp.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= msm8996-oneplus3.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= msm8996-sony-xperia-tone-dora.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= msm8996-sony-xperia-tone-kagura.dtb
+diff --git a/arch/arm64/boot/dts/qcom/msm8996-htc-pme.dts b/arch/arm64/boot/dts/qcom/msm8996-htc-pme.dts
+new file mode 100644
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/msm8996-htc-pme.dts
+@@ -0,0 +1,578 @@
++// SPDX-License-Identifier: BSD-3-Clause
++/* HTC 10 (pme). First boot test: serial-less, memory-only, USB peripheral + status light.
++ * Voltages and memory areas are the ones HTC's own 3.18 kernel uses on this phone. */
++/dts-v1/;
++
++#include "msm8996.dtsi"
++#include "pm8994.dtsi"
++#include "pmi8994.dtsi"
++#include "pmi8996.dtsi"
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/leds/common.h>
++#include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
++
++/delete-node/ &mpss_mem;
++/delete-node/ &adsp_mem;
++/delete-node/ &slpi_mem;
++/delete-node/ &gpu_mem;
++/delete-node/ &venus_mem;
++/delete-node/ &mba_mem;
++
++/ {
++	model = "HTC 10";
++	compatible = "htc,pme", "qcom,msm8996";
++	chassis-type = "handset";
++
++	/* The bootloader picks the hardware description by these three. */
++	qcom,msm-id = <0x192 0x30001>, <0x193 0x30001>, <0x195 0x30001>;
++	qcom,board-id = <0x80 0>;
++	qcom,pmic-id = <0x20009 0x10013 0x0 0x0>;
++
++	chosen { };
++
++	reserved-memory {
++		/* Same place and layout as HTC's kernel, so it can read our log afterwards. */
++		ramoops@83500000 {
++			compatible = "ramoops";
++			reg = <0x0 0x83500000 0x0 0x100000>;
++			record-size = <0x8000>;
++			console-size = <0x80000>;
++			ftrace-size = <0x20000>;
++			pmsg-size = <0x40000>;
++			no-map;
++		};
++
++		htc_bootlog_mem: memory@83600000 {
++			reg = <0x0 0x83600000 0x0 0xa00000>;
++			no-map;
++		};
++
++		htc_smlog_mem: memory@84000000 {
++			reg = <0x0 0x84000000 0x0 0x1400000>;
++			no-map;
++		};
++
++		mpss_mem: mpss@88800000 {
++			reg = <0x0 0x88800000 0x0 0x6500000>;
++			no-map;
++		};
++
++		adsp_mem: adsp@8ed00000 {
++			reg = <0x0 0x8ed00000 0x0 0x1a00000>;
++			no-map;
++		};
++
++		gpu_mem: gpu@90700000 {
++			compatible = "shared-dma-pool";
++			reg = <0x0 0x90700000 0x0 0x100000>;
++			no-map;
++		};
++
++		slpi_mem: slpi@90800000 {
++			reg = <0x0 0x90800000 0x0 0xa00000>;
++			no-map;
++		};
++
++		venus_mem: venus@91200000 {
++			reg = <0x0 0x91200000 0x0 0x500000>;
++			no-map;
++		};
++
++		mba_mem: mba@91700000 {
++			reg = <0x0 0x91700000 0x0 0x100000>;
++			no-map;
++		};
++
++		memory@92000000 {
++			reg = <0x0 0x92000000 0x0 0x100000>;
++			no-map;
++		};
++
++		/* The bootloader's picture; the display hardware may still be reading it. */
++		cont_splash_mem: memory@c0000000 {
++			reg = <0x0 0xc0000000 0x0 0x3000000>;
++			no-map;
++		};
++
++		memory@d0000000 {
++			reg = <0x0 0xd0000000 0x0 0x5800000>;
++			no-map;
++		};
++	};
++
++	vph_pwr: vph-pwr-regulator {
++		compatible = "regulator-fixed";
++		regulator-name = "vph_pwr";
++		regulator-min-microvolt = <3700000>;
++		regulator-max-microvolt = <3700000>;
++		regulator-always-on;
++		regulator-boot-on;
++	};
++};
++
++/* Processor speed: the clock drivers are modules and are loaded by hand, after the start. */
++&kryocc { status = "okay"; };
++&cbf { status = "okay"; };
++&venus_smmu { status = "disabled"; };
++&vfe_smmu { status = "disabled"; };
++&lpass_q6_smmu { status = "disabled"; };
++/* The core supply (s11) stays at the 905 mV of the bootloader: only speeds that need less are used. */
++&pm8994_spmi_regulators { status = "disabled"; };
++
++/* Slow down earlier than the 85 degrees of the chip's own file. */
++&cpu0_alert0 { temperature = <75000>; };
++&cpu1_alert0 { temperature = <75000>; };
++&cpu2_alert0 { temperature = <75000>; };
++&cpu3_alert0 { temperature = <75000>; };
++
++#include "msm8996-htc-pme-cpu.dtsi"
++
++&tlmm {
++	/* Reserved for the fingerprint sensor's secure side on this family. */
++	gpio-reserved-ranges = <0 4>;
++};
++
++&rpm_requests {
++	regulators-0 {
++		compatible = "qcom,rpm-pm8994-regulators";
++
++		vdd_s3-supply = <&vph_pwr>;
++		vdd_s4-supply = <&vph_pwr>;
++		vdd_s5-supply = <&vph_pwr>;
++		vdd_l2_l26_l28-supply = <&pm8994_s3>;
++		vdd_l6_l12_l32-supply = <&pm8994_s5>;
++		vdd_lvs1_2-supply = <&pm8994_s4>;
++		vdd_l9_l10_l18_l22-supply = <&vph_pwr>;
++
++		/* Display links. */
++		pm8994_l2: l2 {
++			regulator-min-microvolt = <1250000>;
++			regulator-max-microvolt = <1250000>;
++			regulator-allow-set-load;
++		};
++
++		/* Panel logic, 1.8 V. */
++		pm8994_lvs1: lvs1 { };
++
++		pm8994_s3: s3 {
++			regulator-min-microvolt = <1300000>;
++			regulator-max-microvolt = <1300000>;
++			regulator-always-on;
++		};
++
++		pm8994_s4: s4 {
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++			regulator-system-load = <325000>;
++			regulator-always-on;
++		};
++
++		pm8994_s5: s5 {
++			regulator-min-microvolt = <2150000>;
++			regulator-max-microvolt = <2150000>;
++			regulator-always-on;
++		};
++
++		pm8994_l12: l12 {
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++			regulator-allow-set-load;
++			regulator-always-on;
++		};
++
++		/* Touch: chip logic and the bus pull-ups. */
++		pm8994_l18: l18 {
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++		};
++
++		/* Touch: always on in HTC's kernel. */
++		pm8994_l22: l22 {
++			regulator-min-microvolt = <3300000>;
++			regulator-max-microvolt = <3300000>;
++		};
++
++		pm8994_l20: l20 {
++			regulator-min-microvolt = <2950000>;
++			regulator-max-microvolt = <2950000>;
++			regulator-allow-set-load;
++			regulator-boot-on;
++		};
++
++		pm8994_l24: l24 {
++			regulator-min-microvolt = <3075000>;
++			regulator-max-microvolt = <3075000>;
++			regulator-allow-set-load;
++			regulator-always-on;
++		};
++
++		pm8994_l28: l28 {
++			regulator-min-microvolt = <925000>;
++			regulator-max-microvolt = <925000>;
++			regulator-allow-set-load;
++			regulator-always-on;
++		};
++	};
++};
++
++&hsusb_phy1 {
++	vdd-supply = <&pm8994_l28>;
++	vdda-pll-supply = <&pm8994_l12>;
++	vdda-phy-dpdm-supply = <&pm8994_l24>;
++	status = "okay";
++};
++
++&usb3 {
++	qcom,select-utmi-as-pipe-clk;
++	status = "okay";
++};
++
++&usb3_dwc3 {
++	phys = <&hsusb_phy1>;
++	phy-names = "usb2-phy";
++	maximum-speed = "high-speed";
++	dr_mode = "peripheral";
++	snps,usb2-gadget-lpm-disable;
++};
++
++&pmi8994_lpg {
++	qcom,power-source = <1>;
++	status = "okay";
++
++	led@2 {
++		reg = <2>;
++		color = <LED_COLOR_ID_GREEN>;
++		function = LED_FUNCTION_STATUS;
++	};
++
++	led@3 {
++		reg = <3>;
++		color = <LED_COLOR_ID_AMBER>;
++		function = LED_FUNCTION_STATUS;
++	};
++};
++
++&soc {
++	/* Restarts the phone if the system hangs. Same registers as in HTC's kernel. */
++	watchdog@9830000 {
++		compatible = "qcom,kpss-wdt";
++		reg = <0x09830000 0x1000>;
++		clocks = <&sleep_clk>;
++		timeout-sec = <30>;
++	};
++};
++
++/* First test stopped here: with almost no users, 6.19 turns the internal buses' requests down to zero.
++ * Leave the bus speeds as the bootloader set them. */
++&bimc { status = "disabled"; };
++&cnoc { status = "disabled"; };
++&snoc { status = "disabled"; };
++&a0noc { status = "disabled"; };
++&a1noc { status = "disabled"; };
++&a2noc { status = "disabled"; };
++&mnoc { status = "disabled"; };
++&pnoc { status = "disabled"; };
++
++&usb3 {
++	/delete-property/ interconnects;
++	/delete-property/ interconnect-names;
++};
++
++/* Debug hardware: not needed, and often locked on production phones. */
++&{/soc@0/stm@3002000} { status = "disabled"; };
++&{/soc@0/tpiu@3020000} { status = "disabled"; };
++&{/soc@0/funnel@3021000} { status = "disabled"; };
++&{/soc@0/funnel@3022000} { status = "disabled"; };
++&{/soc@0/funnel@3023000} { status = "disabled"; };
++&{/soc@0/funnel@3025000} { status = "disabled"; };
++&{/soc@0/replicator@3026000} { status = "disabled"; };
++&{/soc@0/etf@3027000} { status = "disabled"; };
++&{/soc@0/etr@3028000} { status = "disabled"; };
++&{/soc@0/debug@3810000} { status = "disabled"; };
++&{/soc@0/etm@3840000} { status = "disabled"; };
++&{/soc@0/debug@3910000} { status = "disabled"; };
++&{/soc@0/etm@3940000} { status = "disabled"; };
++&{/soc@0/funnel@39b0000} { status = "disabled"; };
++&{/soc@0/debug@3a10000} { status = "disabled"; };
++&{/soc@0/etm@3a40000} { status = "disabled"; };
++&{/soc@0/debug@3b10000} { status = "disabled"; };
++&{/soc@0/etm@3b40000} { status = "disabled"; };
++&{/soc@0/funnel@3bb0000} { status = "disabled"; };
++&{/soc@0/funnel@3bc0000} { status = "disabled"; };
++
++/* Not needed for this test. */
++&cryptobam { status = "disabled"; };
++&crypto { status = "disabled"; };
++&slimbam { status = "disabled"; };
++&blsp1_dma { status = "disabled"; };
++&blsp2_dma { status = "disabled"; };
++&rng { status = "disabled"; };
++
++/* Wi-Fi: Broadcom BCM4359 on PCIe 0, switched on by pin 8 of the power chip (as in HTC's kernel). */
++&{/} {
++	wlan_en: wlan-en-regulator {
++		compatible = "regulator-fixed";
++		regulator-name = "wlan-en";
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++		gpio = <&pm8994_gpios 8 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		startup-delay-us = <200000>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&wlan_en_pin>;
++	};
++};
++
++&pm8994_gpios {
++	wlan_en_pin: wlan-en-state {
++		pins = "gpio8";
++		function = PMIC_GPIO_FUNC_NORMAL;
++		drive-push-pull;
++		bias-disable;
++		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
++		power-source = <PM8994_GPIO_S4>;
++	};
++};
++
++&pcie0 {
++	perst-gpios = <&tlmm 35 GPIO_ACTIVE_LOW>;
++	wake-gpios = <&tlmm 37 GPIO_ACTIVE_HIGH>;
++	vddpe-3v3-supply = <&wlan_en>;
++	vdda-supply = <&pm8994_l28>;
++	status = "okay";
++};
++
++&pcie_phy {
++	vdda-phy-supply = <&pm8994_l28>;
++	vdda-pll-supply = <&pm8994_l12>;
++	status = "okay";
++};
++
++/* Screen: Tianma glass, Himax HX8396-C2, command mode over two links (HTC: "pme_tianma_hx8396c2_cmd").
++ * The drivers are modules and are loaded by hand (screen-on), after Wi-Fi and SSH are up. */
++&spmi_bus {
++	pmic@3 {
++		/* Same registers, voltage steps and chip type numbers as on the PMI8998. */
++		labibb {
++			compatible = "qcom,pmi8998-lab-ibb";
++
++			pmi8994_ibb: ibb {
++				interrupts = <0x3 0xdc 0x2 IRQ_TYPE_EDGE_RISING>;
++				interrupt-names = "sc-err";
++				regulator-name = "ibb";
++				regulator-min-microvolt = <5500000>;
++				regulator-max-microvolt = <5500000>;
++			};
++
++			pmi8994_lab: lab {
++				interrupts = <0x3 0xde 0x1 IRQ_TYPE_EDGE_RISING>;
++				interrupt-names = "sc-err";
++				regulator-name = "lab";
++				regulator-min-microvolt = <5500000>;
++				regulator-max-microvolt = <5500000>;
++			};
++		};
++	};
++};
++
++&pmi8994_wled {
++	/* HTC's values. The panel's own dimming signal (cabc) stays off for now, so the light does not depend on it. */
++	/delete-property/ qcom,cabc;
++	qcom,enabled-strings = <1 2 3>;
++	qcom,current-limit-microamp = <10000>;
++	qcom,current-boost-limit = <970>;
++	qcom,ovp-millivolt = <29500>;
++	qcom,switching-freq = <800>;
++	default-brightness = <1000>;
++	status = "okay";
++};
++
++&tlmm {
++	panel_reset: panel-reset-state {
++		pins = "gpio39";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	panel_te: panel-te-state {
++		pins = "gpio10";
++		function = "mdp_vsync";
++		drive-strength = <2>;
++		bias-pull-down;
++	};
++
++	touch_irq: touch-irq-state {
++		pins = "gpio125";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-pull-up;
++	};
++
++	/* Reset is active low; the driver has no reset support, so keep it released. */
++	touch_reset: touch-reset-state {
++		pins = "gpio89";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++		output-high;
++	};
++
++	/* Low: touch talks to the main processor. High: to the sensor hub. */
++	touch_switch: touch-switch-state {
++		pins = "gpio84";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++		output-low;
++	};
++};
++
++&blsp1_i2c6 {
++	clock-frequency = <400000>;
++	/* The DMA engine is off, see above. */
++	/delete-property/ dmas;
++	/delete-property/ dma-names;
++	status = "okay";
++
++	touchscreen@20 {
++		compatible = "syna,rmi4-i2c";
++		reg = <0x20>;
++		interrupts-extended = <&tlmm 125 IRQ_TYPE_LEVEL_LOW>;
++		vdd-supply = <&pm8994_l22>;
++		vio-supply = <&pm8994_l18>;
++		syna,startup-delay-ms = <100>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&touch_irq &touch_reset &touch_switch>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		rmi4-f01@1 {
++			reg = <0x1>;
++			syna,nosleep-mode = <1>;
++		};
++
++		rmi4-f12@12 {
++			reg = <0x12>;
++			syna,sensor-type = <1>;
++		};
++	};
++};
++
++&mdss { status = "okay"; };
++
++&mdp {
++	/* The bus drivers are off, see above. */
++	/delete-property/ interconnects;
++	/delete-property/ interconnect-names;
++};
++
++&mdss_dsi0 {
++	/* No qcom,sync-dual-dsi: this panel wants its commands on the left link only. */
++	qcom,dual-dsi-mode;
++	qcom,master-dsi;
++	vdda-supply = <&pm8994_l2>;
++	status = "okay";
++
++	panel@0 {
++		compatible = "htc,pme-tianma-hx8396c2";
++		reg = <0>;
++		reset-gpios = <&tlmm 39 GPIO_ACTIVE_LOW>;
++		vddio-supply = <&pm8994_lvs1>;
++		lab-supply = <&pmi8994_lab>;
++		ibb-supply = <&pmi8994_ibb>;
++		backlight = <&pmi8994_wled>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&panel_reset &panel_te>;
++
++		ports {
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			port@0 {
++				reg = <0>;
++				panel_left: endpoint { remote-endpoint = <&mdss_dsi0_out>; };
++			};
++
++			port@1 {
++				reg = <1>;
++				panel_right: endpoint { remote-endpoint = <&mdss_dsi1_out>; };
++			};
++		};
++	};
++};
++
++&mdss_dsi0_out {
++	remote-endpoint = <&panel_left>;
++	data-lanes = <0 1 2 3>;
++};
++
++&mdss_dsi0_phy {
++	vcca-supply = <&pm8994_l28>;
++	status = "okay";
++};
++
++&mdss_dsi1 {
++	qcom,dual-dsi-mode;
++	vdda-supply = <&pm8994_l2>;
++	status = "okay";
++};
++
++&mdss_dsi1_out {
++	remote-endpoint = <&panel_right>;
++	data-lanes = <0 1 2 3>;
++};
++
++&mdss_dsi1_phy {
++	vcca-supply = <&pm8994_l28>;
++	status = "okay";
++};
++
++/* Graphics chip (Adreno 530).
++ * HTC's limits: at most 0.905 V up to 510 MHz (this phone's own fuses ask for 0.815 V there); the memory rail
++ * is 0.855 V at the level below, and the graphics rail must not be higher: 0.855 V. 560 and 624 MHz
++ * need more voltage and more on the memory rail: left out. HTC raises the memory rail (MX) to "normal" first, so the
++ * clock controller asks for that before any graphics or display part is switched on. */
++&pmi8994_spmi_regulators {
++	vdd_s2-supply = <&vph_pwr>;
++
++	vdd_gfx: s2 {
++		regulator-name = "vdd_gfx";
++		regulator-min-microvolt = <855000>;
++		regulator-max-microvolt = <855000>;
++		regulator-enable-ramp-delay = <500>;
++	};
++};
++
++&mmcc {
++	power-domains = <&rpmpd MSM8996_VDDMX>;
++	required-opps = <&rpmpd_opp4>;
++	vdd-gfx-supply = <&vdd_gfx>;
++};
++
++&gpu_opp_table {
++	/delete-node/ opp-624000000;
++	/delete-node/ opp-560000000;
++};
++
++&gpu {
++	/* The bus drivers are off, see above. */
++	/delete-property/ interconnects;
++	/delete-property/ interconnect-names;
++	/* Do not read the speed fuse: 510 MHz is allowed for every grade. */
++	/delete-property/ nvmem-cells;
++	/delete-property/ nvmem-cell-names;
++	status = "okay";
++};
++
++/* Internal storage. The kernel only lets reading commands through, see htc_mmc_cmd_ok() in drivers/mmc/core/core.c. */
++&sdhc1 {
++	vmmc-supply = <&pm8994_l20>;
++	vqmmc-supply = <&pm8994_s4>;
++	mmc-ddr-1_8v;
++	mmc-hs200-1_8v;
++	mmc-hs400-1_8v;
++	no-sd;
++	no-sdio;
++	status = "okay";
++};
+diff --git a/arch/arm64/boot/dts/qcom/msm8996-htc-pme-cpu.dtsi b/arch/arm64/boot/dts/qcom/msm8996-htc-pme-cpu.dtsi
+new file mode 100644
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/msm8996-htc-pme-cpu.dtsi
+@@ -0,0 +1,205 @@
++/* Made by src/cpuspeed/make-table.py from HTC's own voltages for this one phone. Do not use on another phone. */
++/ {
++	htc_slow_opp: opp-table-htc-slow {
++		compatible = "operating-points-v2";
++		opp-shared;
++		opp-307200000 {
++			opp-hz = /bits/ 64 <307200000>;
++			opp-peak-kBps = <307200>;
++			clock-latency-ns = <200000>;
++		};
++		opp-422400000 {
++			opp-hz = /bits/ 64 <422400000>;
++			opp-peak-kBps = <307200>;
++			clock-latency-ns = <200000>;
++		};
++		opp-480000000 {
++			opp-hz = /bits/ 64 <480000000>;
++			opp-peak-kBps = <307200>;
++			clock-latency-ns = <200000>;
++		};
++		opp-556800000 {
++			opp-hz = /bits/ 64 <556800000>;
++			opp-peak-kBps = <307200>;
++			clock-latency-ns = <200000>;
++		};
++		opp-652800000 {
++			opp-hz = /bits/ 64 <652800000>;
++			opp-peak-kBps = <384000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-729600000 {
++			opp-hz = /bits/ 64 <729600000>;
++			opp-peak-kBps = <460800>;
++			clock-latency-ns = <200000>;
++		};
++		opp-844800000 {
++			opp-hz = /bits/ 64 <844800000>;
++			opp-peak-kBps = <537600>;
++			clock-latency-ns = <200000>;
++		};
++		opp-960000000 {
++			opp-hz = /bits/ 64 <960000000>;
++			opp-peak-kBps = <672000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1036800000 {
++			opp-hz = /bits/ 64 <1036800000>;
++			opp-peak-kBps = <672000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1113600000 {
++			opp-hz = /bits/ 64 <1113600000>;
++			opp-peak-kBps = <825600>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1190400000 {
++			opp-hz = /bits/ 64 <1190400000>;
++			opp-peak-kBps = <825600>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1228800000 {
++			opp-hz = /bits/ 64 <1228800000>;
++			opp-peak-kBps = <902400>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1324800000 {
++			opp-hz = /bits/ 64 <1324800000>;
++			opp-peak-kBps = <1056000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1401600000 {
++			opp-hz = /bits/ 64 <1401600000>;
++			opp-peak-kBps = <1132800>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1478400000 {
++			opp-hz = /bits/ 64 <1478400000>;
++			opp-peak-kBps = <1190400>;
++			clock-latency-ns = <200000>;
++		};
++	};
++};
++&cpu0 {
++	operating-points-v2 = <&htc_slow_opp>;
++};
++&cpu1 {
++	operating-points-v2 = <&htc_slow_opp>;
++};
++/ {
++	htc_fast_opp: opp-table-htc-fast {
++		compatible = "operating-points-v2";
++		opp-shared;
++		opp-307200000 {
++			opp-hz = /bits/ 64 <307200000>;
++			opp-peak-kBps = <307200>;
++			clock-latency-ns = <200000>;
++		};
++		opp-403200000 {
++			opp-hz = /bits/ 64 <403200000>;
++			opp-peak-kBps = <307200>;
++			clock-latency-ns = <200000>;
++		};
++		opp-480000000 {
++			opp-hz = /bits/ 64 <480000000>;
++			opp-peak-kBps = <307200>;
++			clock-latency-ns = <200000>;
++		};
++		opp-556800000 {
++			opp-hz = /bits/ 64 <556800000>;
++			opp-peak-kBps = <307200>;
++			clock-latency-ns = <200000>;
++		};
++		opp-652800000 {
++			opp-hz = /bits/ 64 <652800000>;
++			opp-peak-kBps = <307200>;
++			clock-latency-ns = <200000>;
++		};
++		opp-729600000 {
++			opp-hz = /bits/ 64 <729600000>;
++			opp-peak-kBps = <307200>;
++			clock-latency-ns = <200000>;
++		};
++		opp-806400000 {
++			opp-hz = /bits/ 64 <806400000>;
++			opp-peak-kBps = <384000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-883200000 {
++			opp-hz = /bits/ 64 <883200000>;
++			opp-peak-kBps = <460800>;
++			clock-latency-ns = <200000>;
++		};
++		opp-940800000 {
++			opp-hz = /bits/ 64 <940800000>;
++			opp-peak-kBps = <537600>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1036800000 {
++			opp-hz = /bits/ 64 <1036800000>;
++			opp-peak-kBps = <595200>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1113600000 {
++			opp-hz = /bits/ 64 <1113600000>;
++			opp-peak-kBps = <672000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1190400000 {
++			opp-hz = /bits/ 64 <1190400000>;
++			opp-peak-kBps = <672000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1248000000 {
++			opp-hz = /bits/ 64 <1248000000>;
++			opp-peak-kBps = <748800>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1324800000 {
++			opp-hz = /bits/ 64 <1324800000>;
++			opp-peak-kBps = <825600>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1401600000 {
++			opp-hz = /bits/ 64 <1401600000>;
++			opp-peak-kBps = <902400>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1478400000 {
++			opp-hz = /bits/ 64 <1478400000>;
++			opp-peak-kBps = <979200>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1555200000 {
++			opp-hz = /bits/ 64 <1555200000>;
++			opp-peak-kBps = <1056000>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1632000000 {
++			opp-hz = /bits/ 64 <1632000000>;
++			opp-peak-kBps = <1190400>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1708800000 {
++			opp-hz = /bits/ 64 <1708800000>;
++			opp-peak-kBps = <1228800>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1785600000 {
++			opp-hz = /bits/ 64 <1785600000>;
++			opp-peak-kBps = <1305600>;
++			clock-latency-ns = <200000>;
++		};
++		opp-1824000000 {
++			opp-hz = /bits/ 64 <1824000000>;
++			opp-peak-kBps = <1382400>;
++			clock-latency-ns = <200000>;
++		};
++	};
++};
++&cpu2 {
++	operating-points-v2 = <&htc_fast_opp>;
++};
++&cpu3 {
++	operating-points-v2 = <&htc_fast_opp>;
++};

@@ -1,0 +1,84 @@
+#!/usr/bin/python3
+# GPS of the modem processor for Nura: talks to its location service (QMI service 16 over QRTR) and hands the NMEA lines to whoever
+# connects to the socket (geoclue). GPS is only on while somebody is connected.
+#   nura-gps SOCKET        run for the desktop
+#   nura-gps --test SECS   show satellites; never shows where the phone is
+import os,select,socket,struct,sys,time
+QRTR,CTRL=42,0xfffffffe; NEW_SERVER,DEL_SERVER,NEW_LOOKUP=4,5,10; LOC=16
+def tlv(t,d): return struct.pack('<BH',t,len(d))+d
+class Gps:
+    def __init__(s,nmea,sats=None,fix=None,say=print):
+        s.k=socket.socket(QRTR,socket.SOCK_DGRAM); s.at=None; s.n=0; s.on=False; s.nmea,s.sats,s.fix,s.say=nmea,sats,fix,say
+        s.k.sendto(struct.pack('<5I',NEW_LOOKUP,LOC,0,0,0),(s.k.getsockname()[0],CTRL))
+    def ask(s,msg,*t):
+        if not s.at: return
+        s.n=s.n%65535+1; b=b''.join(t); s.k.sendto(struct.pack('<BHHH',0,s.n,msg,len(b))+b,s.at)
+    def time(s): s.ask(0x38,tlv(1,struct.pack('<Q',int(time.time()*1000))),tlv(2,struct.pack('<I',1000)))
+    def start(s):
+        s.on=True # events: position 1, satellites 2, NMEA 4, wants the time 0x10, engine 0x80
+        s.ask(0x21,tlv(1,struct.pack('<Q',0x97))); s.time()
+        s.ask(0x22,tlv(1,b'\1'),tlv(0x10,struct.pack('<I',1)),tlv(0x11,struct.pack('<I',3)),tlv(0x12,struct.pack('<I',1)),tlv(0x13,struct.pack('<I',1000)))
+    def stop(s): s.on=False; s.ask(0x23,tlv(1,b'\1')); s.ask(0x21,tlv(1,struct.pack('<Q',0)))
+    def read(s):
+        d,a=s.k.recvfrom(65536)
+        if a[1]==CTRL:
+            if len(d)<20: return
+            c,sv,i,node,port=struct.unpack('<5I',d[:20])
+            if sv==LOC and c==NEW_SERVER: s.at=(node,port); s.say('location service there'); s.on and s.start()
+            elif sv==LOC and c==DEL_SERVER: s.at=None; s.say('location service gone')
+            return
+        if a!=s.at or len(d)<7: return
+        kind,n,msg,l=struct.unpack('<BHHH',d[:7]); T={}; p=7
+        while p+3<=len(d): t,l=struct.unpack('<BH',d[p:p+3]); T[t]=d[p+3:p+3+l]; p+=3+l
+        if kind==2:
+            r=struct.unpack('<HH',T[2][:4]) if len(T.get(2,b''))>=4 else (0,0)
+            if r[0]: s.say('request 0x%x refused, error %d'%(msg,r[1]))
+        elif msg==0x26 and 1 in T: s.nmea(T[1].rstrip(b'\0\r\n')+b'\r\n')
+        elif msg==0x27: s.time()
+        elif msg==0x25 and s.sats and 0x10 in T:
+            b=T[0x10]; L=[]
+            for i in range(b[0]):
+                q=b[1+28*i:29+28*i]
+                if len(q)==28: v,sy,sv,h,st,inf,el,az,snr=struct.unpack('<IIHBIBfff',q); L.append((sy,sv,st,el,snr))
+            s.sats(L)
+        elif msg==0x24 and s.fix: s.fix( # before the first real position it reports zeros
+            struct.unpack('<I',T[1][:4])[0] if 1 in T else -1,any(T.get(0x10,b'')) and any(T.get(0x11,b'')),struct.unpack('<f',T[0x12][:4])[0] if 0x12 in T else None)
+        elif msg==0x2b and 1 in T: s.say('engine '+{1:'on',2:'off'}.get(struct.unpack('<I',T[1][:4])[0],'?'))
+def test(secs):
+    N={}; B=[[]]; F=[None]; t0=time.time(); say=lambda m: print('%5.1f s  %s'%(time.time()-t0,m),flush=True)
+    def nm(l): k=l[1:6].decode('ascii','replace'); N[k]=N.get(k,0)+1
+    def sa(L): B[0]=L
+    def fx(st,there,acc): F[0]=(st,there,acc)
+    g=Gps(nm,sa,fx,say); g.on=True; last=t0; got=False
+    while time.time()-t0<secs:
+        if select.select([g.k],[],[],0.5)[0]: g.read()
+        if F[0] and F[0][1] and not got: got=True; say('FIRST POSITION, accurate to about %s m'%(round(F[0][2]) if F[0][2] else '?'))
+        if time.time()-last>=5:
+            last=time.time(); L=[x for x in B[0] if x[4]>0]; NM={1:'GPS',2:'Galileo',3:'SBAS',4:'Compass',5:'GLONASS',6:'BeiDou',7:'QZSS'}
+            say('%d satellites known, %d received: %s; position %s'%(len(B[0]),len(L),', '.join('%s %d (%.0f dB)'%(NM.get(x[0],x[0]),x[1],x[4]) for x in sorted(L,key=lambda x:-x[4])[:9]),'yes, about %s m'%(round(F[0][2]) if F[0][2] else '?') if F[0] and F[0][1] else 'not yet'))
+    g.stop(); print('NMEA lines:',N)
+def serve(path):
+    if os.path.exists(path): os.unlink(path)
+    S=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); S.bind(path); os.chmod(path,0o666); S.listen(8); C=[]
+    def out(l):
+        for c in C[:]:
+            try: c.send(l)
+            except BlockingIOError: pass
+            except OSError: drop(c)
+    def drop(c):
+        if c in C: C.remove(c); c.close()
+        if not C and g.on: g.stop(); print('nobody listens: GPS off',flush=True)
+    g=Gps(out,say=lambda m: print(m,flush=True))
+    while True:
+        for f in select.select([g.k,S]+C,[],[])[0]:
+            if f is g.k: g.read()
+            elif f is S:
+                c=S.accept()[0]; c.setblocking(False); C.append(c)
+                if not g.on: g.start(); print('somebody listens: GPS on',flush=True)
+            elif f in C:
+                try: d=f.recv(4096)
+                except BlockingIOError: continue
+                except OSError: d=b''
+                if not d: drop(f)
+if sys.argv[1:2]==['--test']: test(int(sys.argv[2]))
+else: serve(sys.argv[1] if len(sys.argv)>1 else '/run/nura-gps.sock')

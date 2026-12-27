@@ -1,0 +1,43 @@
+/dts-v1/;
+/plugin/;
+/*
+ * Sensor hub (motion, light) for the running test 14. Numbers are phandles of its board file: 0x34 pins of the
+ * processor, 0x1a its clocks (117 = data line 3 as SPI, 109 = bus). The same block is i2c@7577000 there, switched off.
+ */
+/ {
+	fragment@0 {
+		target-path = "/soc@0/pinctrl@1010000";
+		__overlay__ {
+			hub_pins: sensor-hub-state {
+				spi-pins { pins = "gpio45", "gpio46", "gpio47", "gpio48"; function = "blsp_spi3"; drive-strength = <2>; bias-disable; };
+				reset-pins { pins = "gpio38", "gpio130", "gpio24"; function = "gpio"; drive-strength = <2>; bias-disable; };
+				irq-pins { pins = "gpio123", "gpio29"; function = "gpio"; drive-strength = <2>; bias-pull-down; };
+			};
+		};
+	};
+	fragment@1 {
+		target-path = "/soc@0";
+		__overlay__ {
+			spi@7577000 {
+				compatible = "qcom,spi-qup-v2.2.1";
+				reg = <0x07577000 0x600>;
+				interrupts = <0 97 4>;
+				clocks = <0x1a 117>, <0x1a 109>;
+				clock-names = "core", "iface";
+				pinctrl-names = "default";
+				pinctrl-0 = <&hub_pins>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				sensor-hub@0 {
+					compatible = "htc,pme-sensor-hub";
+					reg = <0>;
+					spi-max-frequency = <960000>;
+					reset-gpios = <0x34 38 0>;
+					mode-gpios = <0x34 130 0>;
+					wake-gpios = <0x34 24 0>;
+					status-gpios = <0x34 29 0>;
+				};
+			};
+		};
+	};
+};

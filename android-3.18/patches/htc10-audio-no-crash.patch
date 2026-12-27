@@ -1,0 +1,13 @@
+--- a/drivers/soc/qcom/qdsp6v2/adsp-loader.c
++++ b/drivers/soc/qcom/qdsp6v2/adsp-loader.c
+@@ -144,8 +144,8 @@
+ fail:
+ 	dev_err(&pdev->dev, "%s: Q6 image loading failed\n", __func__);
+ //HTC_AUD_START
+-	pr_err("%s: trigger BUG due to Q6/ADSP image is loaded failed\n", __func__);
+-	BUG();
++	/* HTC crashed the phone here. Without the audio firmware we only lose sound. */
++	pr_err("%s: no audio processor, continuing without sound\n", __func__);
+ //HTC_AUD_END
+ 	return;
+ }

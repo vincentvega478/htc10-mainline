@@ -1,0 +1,117 @@
+--- a/src/gallium/drivers/freedreno/ir3/ir3_cache.c
++++ b/src/gallium/drivers/freedreno/ir3/ir3_cache.c
+@@ -84,6 +84,22 @@
+    if (key->hs)
+       assert(key->ds);
+ 
++   /* A new entry is needed, a good moment to drop those whose shader was
++    * deleted by another context, see ir3_shader_state_delete():
++    */
++   hash_table_foreach (cache->ht, old) {
++      const struct ir3_cache_key *k = old->key;
++      if (ir3_shader_state_is_deleted(k->vs) ||
++          ir3_shader_state_is_deleted(k->hs) ||
++          ir3_shader_state_is_deleted(k->ds) ||
++          ir3_shader_state_is_deleted(k->gs) ||
++          ir3_shader_state_is_deleted(k->fs)) {
++         struct ir3_program_state *state = old->data;
++         _mesa_hash_table_remove(cache->ht, old);
++         cache->funcs->destroy_state(cache->data, state);
++      }
++   }
++
+    struct ir3_shader *shaders[MESA_SHADER_STAGES] = {
+       [MESA_SHADER_VERTEX] = ir3_get_shader(key->vs),
+       [MESA_SHADER_TESS_CTRL] = ir3_get_shader(key->hs),
+@@ -172,9 +188,10 @@
+       const struct ir3_cache_key *key = entry->key;
+       if ((key->fs == stobj) || (key->vs == stobj) || (key->ds == stobj) ||
+           (key->hs == stobj) || (key->gs == stobj)) {
+-         cache->funcs->destroy_state(cache->data, entry->data);
++         struct ir3_program_state *state = entry->data;
+          _mesa_hash_table_remove(cache->ht, entry);
+-         return;
++         cache->funcs->destroy_state(cache->data, state);
++         /* no return, a shader can be part of several programs */
+       }
+    }
+ }
+--- a/src/gallium/drivers/freedreno/ir3/ir3_gallium.c
++++ b/src/gallium/drivers/freedreno/ir3/ir3_gallium.c
+@@ -39,6 +39,10 @@
+ 
+    /* Fence signalled when async compile is completed: */
+    struct util_queue_fence ready;
++
++   /* Set once the state object is deleted: */
++   bool deleted;
++   struct ir3_shader_state *next_deleted;
+ };
+ 
+ /**
+@@ -436,7 +440,27 @@
+ 
+    ir3_shader_destroy(so);
+    util_queue_fence_destroy(&hwcso->ready);
+-   free(hwcso);
++
++   /* Shaders are shared between contexts (caps->shareable_shaders), but only
++    * the shader_cache of the context that deletes the shader was cleaned up
++    * above.  Other contexts still have cache entries (and cso_context) with
++    * this pointer.  If a new shader got the same address, they would take the
++    * old entry with its freed variants for it.  So keep the address reserved,
++    * it is only a few bytes:
++    */
++   hwcso->shader = NULL;
++   p_atomic_set(&hwcso->deleted, true);
++
++   fd_screen_lock(screen);
++   hwcso->next_deleted = screen->deleted_shaders;
++   screen->deleted_shaders = hwcso;
++   fd_screen_unlock(screen);
++}
++
++bool
++ir3_shader_state_is_deleted(const struct ir3_shader_state *hwcso)
++{
++   return hwcso && p_atomic_read(&hwcso->deleted);
+ }
+ 
+ struct ir3_shader *
+@@ -604,6 +628,12 @@
+ {
+    struct fd_screen *screen = fd_screen(pscreen);
+ 
++   while (screen->deleted_shaders) {
++      struct ir3_shader_state *hwcso = screen->deleted_shaders;
++      screen->deleted_shaders = hwcso->next_deleted;
++      free(hwcso);
++   }
++
+    util_queue_destroy(&screen->compile_queue);
+    ir3_compiler_destroy(screen->compiler);
+    screen->compiler = NULL;
+--- a/src/gallium/drivers/freedreno/ir3/ir3_gallium.h
++++ b/src/gallium/drivers/freedreno/ir3/ir3_gallium.h
+@@ -34,6 +34,7 @@
+ void ir3_shader_state_delete(struct pipe_context *pctx, void *hwcso);
+ 
+ struct ir3_shader *ir3_get_shader(struct ir3_shader_state *hwcso);
++bool ir3_shader_state_is_deleted(const struct ir3_shader_state *hwcso);
+ struct shader_info *ir3_get_shader_info(struct ir3_shader_state *hwcso);
+ 
+ void ir3_fixup_shader_state(struct pipe_context *pctx,
+--- a/src/gallium/drivers/freedreno/freedreno_screen.h
++++ b/src/gallium/drivers/freedreno/freedreno_screen.h
+@@ -57,6 +57,11 @@
+ 
+    simple_mtx_t lock;
+ 
++   /* Deleted shader state objects, see ir3_shader_state_delete().  Protected
++    * by lock:
++    */
++   struct ir3_shader_state *deleted_shaders;
++
+    struct slab_parent_pool transfer_pool;
+ 
+    uint64_t gmem_base;

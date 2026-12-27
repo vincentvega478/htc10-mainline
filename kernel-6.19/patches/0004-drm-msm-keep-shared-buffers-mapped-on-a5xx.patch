@@ -1,0 +1,49 @@
+drm/msm: keep shared buffers mapped until the last user is gone when all contexts share one address space (a5xx)
+
+Base: msm8996-mainline/linux, branch msm8996-stable-6.19.y, commit 1aed438cb5f49d7a61593f764d4a82f83b14114f (6.19.5)
+
+diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -52,12 +52,22 @@
+ static void msm_gem_close(struct drm_gem_object *obj, struct drm_file *file)
+ {
+ 	struct msm_context *ctx = file->driver_priv;
++	struct msm_drm_private *priv = obj->dev->dev_private;
+ 	struct drm_exec exec;
+ 
+ 	update_ctx_mem(file, -obj->size);
+ 	msm_gem_vma_put(obj);
+ 
+ 	/*
++	 * Without per-process page tables (a5xx and older) all contexts share
++	 * gpu->vm.  Another context can still be using this object at the
++	 * address it was told, so its VMA must not go away before the last
++	 * user does, see msm_gem_vma_put().
++	 */
++	if (priv->gpu && ctx->vm == priv->gpu->vm)
++		return;
++
++	/*
+ 	 * If VM isn't created yet, nothing to cleanup.  And in fact calling
+ 	 * put_iova_spaces() with vm=NULL would be bad, in that it will tear-
+ 	 * down the mappings of shared buffers in other contexts.
+@@ -101,6 +111,18 @@
+ 	if (atomic_dec_return(&to_msm_bo(obj)->vma_ref))
+ 		return;
+ 
++	/* The shared GPU VM, which msm_gem_close() leaves alone: */
++	if (priv->gpu && !IS_ERR_OR_NULL(priv->gpu->vm)) {
++		struct drm_exec exec;
++
++		dma_resv_wait_timeout(obj->resv, DMA_RESV_USAGE_BOOKKEEP, false,
++				      MAX_SCHEDULE_TIMEOUT);
++
++		msm_gem_lock_vm_and_obj(&exec, obj, priv->gpu->vm);
++		put_iova_spaces(obj, priv->gpu->vm, true, "vma_put");
++		drm_exec_fini(&exec);     /* drop locks */
++	}
++
+ 	if (!priv->kms)
+ 		return;
+ 

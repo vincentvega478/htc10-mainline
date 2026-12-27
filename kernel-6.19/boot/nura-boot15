@@ -1,0 +1,17 @@
+#!/bin/sh
+# If p63 was prepared for Nura (file system named NURA-HTC10), open the lock for p63 and run Nura's own start file from it. Otherwise only look, never write.
+say() { echo "<5>htc10: nura: $*" > /dev/kmsg; echo "$*"; }
+D=/dev/mmcblk0p63; [ -e $D ] || storage-on 2 >/run/storage.log 2>&1; [ -e $D ] || { say "storage did not start"; exit 1; }
+m=$(dd if=$D bs=1 skip=1080 count=2 2>/dev/null | hexdump -v -e '/1 "%02x"'); l=$(dd if=$D bs=1 skip=1144 count=16 2>/dev/null | tr -d '\0')
+[ "$m $l" = "53ef NURA-HTC10" ] || { say "p63 is not prepared for Nura: left alone"; exit 0; }
+[ -e /run/nonura ] && { say "skipped"; exit 0; }
+storage-write on >/dev/null || exit 1; e2fsck -p $D >/run/fsck.log 2>&1; r=$?; [ $r -le 1 ] || { say "file system check ended with $r: not mounted"; storage-write off; exit 1; }
+mkdir -p /nura; mount -t ext4 -o noatime $D /nura || { say "p63 could not be mounted"; exit 1; }
+H=/nura/htc10; [ -x $H/logkeep ] && setsid sh $H/logkeep >/dev/null 2>&1 </dev/null &
+# Three starts in a row that did not get as far as a running desktop: leave Nura off once, Wi-Fi and SSH stay on. The start after that tries again.
+C=/nura/htc10/start-count; n=$(cat $C 2>/dev/null); case $n in [0-9]) ;; *) n=0;; esac
+if [ $n -ge 3 ]; then echo 0 > $C; sync; say "Nura did not come up $n times in a row: left off this time"; exit 2; fi
+echo $((n+1)) > $C; sync
+(t=0; while [ $t -lt 900 ]; do a=$(pidof phoc); sleep 60; t=$((t+60)); [ -n "$a" ] && [ "$(pidof phoc)" = "$a" ] && { rm -f $C; sync; exit; }; done) &
+[ -x /nura/htc10/start ] || { say "mounted, no start file"; exit 0; }
+say "starting Nura from p63"; /nura/htc10/start >/run/nura-boot.log 2>&1; say "start file ended with $?"

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Show a short status page on the phone's screen (text console 1). Refreshes every 10 s until stopped.
+T=/dev/tty1; echo 0 > /sys/class/graphics/fbcon/cursor_blink 2>/dev/null
+printf '\033[2J\033[?25l' > $T
+while :; do
+  c=; [ -e /run/claude-get.log ] && { c=$(tail -n 1 /run/claude-get.log | cut -c1-60); c=${c:-downloading}; }
+  ip=$(cat /run/ip 2>/dev/null); b=$(cat /sys/class/power_supply/*/capacity 2>/dev/null | head -n 1)
+  { printf '\033[H\n\n   \033[1;32mHTC 10\033[0m   Linux %s\033[K\n\n' "$(uname -r)"
+    printf '   Time (UTC)   %s\033[K\n' "$(date -u '+%F %H:%M')"
+    printf '   Running      %s\033[K\n' "$(uptime | sed 's/.*up *//; s/,  *[0-9]* user.*//; s/,  *load.*//')"
+    printf '   Wi-Fi        %s\033[K\n' "${ip:-not connected}"
+    printf '   SSH          %s\033[K\n' "$(pidof dropbear >/dev/null && echo 'port 2222' || echo off)"
+    printf '   Tailscale    %s\033[K\n' "$(cat /run/ts.status 2>/dev/null | cut -c1-50)"
+    printf '   Claude CLI   %s\033[K\n' "${c:--}"
+    printf '   Memory free  %s MB\033[K\n' "$(free -m | awk '/^Mem/{print $7}')"
+    [ -n "$b" ] && printf '   Battery      %s %%\033[K\n' "$b"; printf '\033[J'; } > $T
+  sleep ${1:-10}
+done

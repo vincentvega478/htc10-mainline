@@ -1,0 +1,32 @@
+/dts-v1/;
+/plugin/;
+/*
+ * Only for trying the sound chip on a phone that started with the older wiring, without a restart. 0xc1, 0xc2: q6afe and
+ * routing as numbered on that phone (/sys/firmware/devicetree). The real wiring is src/sound/htc10-sound.dtso.
+ */
+#include "chip.dtsi"
+/ {
+	fragment@0 {
+		target-path = "/soc@0/adsp-sound@9300000/smd-edge/apr/service@7/dais/dai@1";
+		__overlay__ { direction = <1>; };
+	};
+	fragment@3 {
+		target-path = "/soc@0/htc10-sound";
+		__overlay__ {
+			audio-routing = "RX_BIAS", "MCLK", "MIC BIAS1", "MCLK", "MIC BIAS2", "MCLK", "MIC BIAS3", "MCLK", "MIC BIAS4", "MCLK",
+				"AMIC1", "MIC BIAS1", "AMIC2", "MIC BIAS2", "AMIC3", "MIC BIAS3", "AMIC4", "MIC BIAS4";
+			mics-dai-link {
+				link-name = "Microphones";
+				cpu { sound-dai = <0xc1 3>; };
+				platform { sound-dai = <0xc2>; };
+				codec { sound-dai = <&wcd9335 1>; };
+			};
+			headphones-dai-link {
+				link-name = "Headphones";
+				cpu { sound-dai = <0xc1 14>; };
+				platform { sound-dai = <0xc2>; };
+				codec { sound-dai = <&wcd9335 6>; };
+			};
+		};
+	};
+};

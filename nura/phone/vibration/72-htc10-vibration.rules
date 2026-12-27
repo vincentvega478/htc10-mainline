@@ -1,0 +1,2 @@
+# The vibration motor (htcvib.ko): the user of the screen may use it, and feedbackd takes it. Before 73-seat-late.rules.
+ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="htc10-vibration", TAG+="uaccess", ENV{FEEDBACKD_TYPE}="vibra"

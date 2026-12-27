@@ -1,0 +1,22 @@
+[org.gnome.desktop.background:Phosh]
+picture-uri='file:///usr/share/wallpapers/nura.jpg'
+picture-uri-dark='file:///usr/share/wallpapers/nura.jpg'
+[org.gnome.desktop.screensaver]
+picture-uri='file:///usr/share/wallpapers/nura.jpg'
+lock-enabled=false
+[org.gnome.desktop.session]
+idle-delay=uint32 0
+[org.gnome.desktop.interface]
+enable-animations=false
+[org.gnome.desktop.a11y.applications]
+screen-keyboard-enabled=true
+[mobi.phosh.shell]
+favorites=['org.gnome.Calculator.desktop', 'org.gnome.Console.desktop', 'org.gnome.Settings.desktop']
+[org.gnome.settings-daemon.plugins.power]
+power-button-action='nothing'
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
+[org.gnome.settings-daemon.plugins.media-keys]
+power-static=[]
+suspend-static=[]
+hibernate-static=[]

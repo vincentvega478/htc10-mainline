@@ -1,0 +1,420 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * HTC 10 (pme) 5.2" 1440x2560 panel: Tianma glass, Himax HX8396-C2 controller.
+ *
+ * Command mode on two DSI links, each driving a 720 pixel wide half, not
+ * compressed. The controller takes its commands on the left link only. The
+ * command tables and the power sequence are those of HTC's 3.18 kernel
+ * ("htc,pme_tianma_hx8396c2_cmd").
+ */
+
+#include <linux/backlight.h>
+#include <linux/delay.h>
+#include <linux/gpio/consumer.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/of_graph.h>
+#include <linux/regulator/consumer.h>
+
+#include <video/mipi_display.h>
+
+#include <drm/drm_mipi_dsi.h>
+#include <drm/drm_modes.h>
+#include <drm/drm_panel.h>
+
+struct pme_cmd {
+	u8 delay_ms;
+	u8 len;
+	const u8 *data;
+};
+
+#define PME_CMD(_delay, _seq...) { \
+	.delay_ms = _delay, \
+	.len = sizeof((const u8[]){ _seq }), \
+	.data = (const u8[]){ _seq }, \
+}
+
+struct pme_panel {
+	struct drm_panel panel;
+	struct mipi_dsi_device *dsi[2];
+	struct regulator *vddio;	/* 1.8 V */
+	struct regulator *lab;		/* +5.5 V */
+	struct regulator *ibb;		/* -5.5 V */
+	struct gpio_desc *reset;
+	bool cycled;
+};
+
+@ON@
+@OFF@
+static inline struct pme_panel *to_pme_panel(struct drm_panel *panel)
+{
+	return container_of(panel, struct pme_panel, panel);
+}
+
+/* HTC sends every command, also the short ones, as a DCS long write. */
+static int pme_send(struct pme_panel *pme, const struct pme_cmd *cmds,
+		    unsigned int count, bool low_power)
+{
+	struct mipi_dsi_device *dsi = pme->dsi[0];
+	unsigned int i;
+	ssize_t ret;
+
+	for (i = 0; i < count; i++) {
+		struct mipi_dsi_msg msg = {
+			.channel = dsi->channel,
+			.type = MIPI_DSI_DCS_LONG_WRITE,
+			.flags = low_power ? MIPI_DSI_MSG_USE_LPM : 0,
+			.tx_buf = cmds[i].data,
+			.tx_len = cmds[i].len,
+		};
+
+		ret = dsi->host->ops->transfer(dsi->host, &msg);
+		if (ret < 0) {
+			dev_err(&dsi->dev, "command %u (0x%02x) failed: %zd\n",
+				i, cmds[i].data[0], ret);
+			return ret;
+		}
+
+		if (cmds[i].delay_ms)
+			msleep(cmds[i].delay_ms);
+	}
+
+	return 0;
+}
+
+/* Bring-up help: "w l b9 ff 83 96" sends (l: low power, h: high speed), "r l 0a 1" reads into dcs. */
+static u8 pme_last[16];
+static int pme_last_len;
+
+static ssize_t dcs_store(struct device *dev, struct device_attribute *attr,
+			 const char *buf, size_t count)
+{
+	struct mipi_dsi_device *dsi = to_mipi_dsi_device(dev);
+	struct mipi_dsi_msg msg = { .channel = dsi->channel };
+	unsigned int v, n = 0;
+	int pos, off = 3;
+	u8 tx[70];
+	ssize_t ret;
+
+	if (count < 6)
+		return -EINVAL;
+	while (n < sizeof(tx) && sscanf(buf + off, "%x%n", &v, &pos) == 1) {
+		tx[n++] = v;
+		off += pos;
+	}
+	if (!n)
+		return -EINVAL;
+	if (buf[2] == 'l')
+		msg.flags = MIPI_DSI_MSG_USE_LPM;
+	msg.tx_buf = tx;
+	if (buf[0] == 'r') {
+		if (n != 2 || tx[1] > sizeof(pme_last))
+			return -EINVAL;
+		msg.type = MIPI_DSI_DCS_READ;
+		msg.tx_len = 1;
+		msg.rx_buf = pme_last;
+		msg.rx_len = tx[1];
+		memset(pme_last, 0, sizeof(pme_last));
+	} else {
+		msg.type = MIPI_DSI_DCS_LONG_WRITE;
+		msg.tx_len = n;
+	}
+	ret = dsi->host->ops->transfer(dsi->host, &msg);
+	pme_last_len = buf[0] == 'r' ? ret : 0;
+	return ret < 0 ? ret : count;
+}
+
+static ssize_t dcs_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d: %*ph\n", pme_last_len, 16, pme_last);
+}
+static DEVICE_ATTR_RW(dcs);
+
+static struct attribute *pme_attrs[] = { &dev_attr_dcs.attr, NULL };
+ATTRIBUTE_GROUPS(pme);
+
+static void pme_power_off(struct pme_panel *pme)
+{
+	regulator_disable(pme->ibb);
+	regulator_disable(pme->lab);
+	msleep(20);
+	regulator_disable(pme->vddio);
+	usleep_range(10000, 11000);
+	gpiod_set_value_cansleep(pme->reset, 1);
+	/* The controller needs this long before it may be switched on again. */
+	msleep(290);
+}
+
+static bool init_hs;
+module_param(init_hs, bool, 0644);
+MODULE_PARM_DESC(init_hs, "send the start-up commands in high speed instead of low power mode");
+
+/* Bring-up help: ask the panel for its state before the first frame. */
+static void pme_report(struct pme_panel *pme)
+{
+	static const u8 regs[][2] = { { 0x04, 3 }, { 0x0a, 4 } };
+	struct mipi_dsi_device *dsi = pme->dsi[0];
+	u8 val[4];
+	ssize_t ret;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(regs); i++) {
+		struct mipi_dsi_msg msg = {
+			.channel = dsi->channel, .type = MIPI_DSI_DCS_READ,
+			.flags = MIPI_DSI_MSG_USE_LPM,
+			.tx_buf = &regs[i][0], .tx_len = 1,
+			.rx_buf = val, .rx_len = regs[i][1],
+		};
+
+		memset(val, 0, sizeof(val));
+		ret = dsi->host->ops->transfer(dsi->host, &msg);
+		dev_info(&dsi->dev, "register %02x: %zd, %3ph\n", regs[i][0], ret, val);
+	}
+}
+
+/* The power mode register repeats in all four bytes; bit 4 is "sleep out". */
+static bool pme_awake(struct pme_panel *pme)
+{
+	static const u8 reg = MIPI_DCS_GET_POWER_MODE;
+	struct mipi_dsi_device *dsi = pme->dsi[0];
+	u8 val[4] = {};
+	struct mipi_dsi_msg msg = {
+		.channel = dsi->channel, .type = MIPI_DSI_DCS_READ,
+		.flags = MIPI_DSI_MSG_USE_LPM,
+		.tx_buf = &reg, .tx_len = 1,
+		.rx_buf = val, .rx_len = sizeof(val),
+	};
+
+	return dsi->host->ops->transfer(dsi->host, &msg) > 0 && (val[0] & BIT(4));
+}
+
+static int pme_power_on(struct pme_panel *pme)
+{
+	struct device *dev = &pme->dsi[0]->dev;
+	int ret;
+
+	gpiod_set_value_cansleep(pme->reset, 1);
+
+	ret = regulator_enable(pme->vddio);
+	if (ret)
+		return dev_err_probe(dev, ret, "vddio failed\n");
+	usleep_range(1000, 1100);
+
+	ret = regulator_enable(pme->lab);
+	if (ret) {
+		dev_err(dev, "lab failed: %d\n", ret);
+		goto off_vddio;
+	}
+	usleep_range(5000, 5500);
+
+	ret = regulator_enable(pme->ibb);
+	if (ret) {
+		dev_err(dev, "ibb failed: %d\n", ret);
+		goto off_lab;
+	}
+	usleep_range(10000, 11000);
+
+	return 0;
+
+off_lab:
+	regulator_disable(pme->lab);
+off_vddio:
+	regulator_disable(pme->vddio);
+	return ret;
+}
+
+static int pme_prepare(struct drm_panel *panel)
+{
+	const struct pme_cmd wake = PME_CMD(120, MIPI_DCS_EXIT_SLEEP_MODE, 0x00);
+	struct pme_panel *pme = to_pme_panel(panel);
+	int ret, tries = 0;
+
+	ret = pme_power_on(pme);
+	if (ret)
+		return ret;
+
+	/*
+	 * The bootloader leaves the panel running. After only a reset it
+	 * ignores the first wake-up command, so take the power away once.
+	 */
+	if (!pme->cycled) {
+		pme_power_off(pme);
+		ret = pme_power_on(pme);
+		if (ret)
+			return ret;
+		pme->cycled = true;
+	}
+
+	/* The links already idle in LP-11 here, see prepare_prev_first. */
+	gpiod_set_value_cansleep(pme->reset, 0);
+	usleep_range(15000, 16000);
+
+	ret = pme_send(pme, pme_on_cmds, ARRAY_SIZE(pme_on_cmds), !init_hs);
+	if (ret) {
+		pme_power_off(pme);
+		return ret;
+	}
+
+	while (!pme_awake(pme) && tries++ < 3) {
+		dev_warn(&pme->dsi[0]->dev, "still asleep, waking it again\n");
+		pme_send(pme, &wake, 1, true);
+	}
+	pme_report(pme);
+
+	return 0;
+}
+
+static int pme_disable(struct drm_panel *panel)
+{
+	struct pme_panel *pme = to_pme_panel(panel);
+
+	/* Errors are reported by pme_send(); the power goes off next anyway. */
+	pme_send(pme, pme_off_cmds, ARRAY_SIZE(pme_off_cmds), false);
+
+	return 0;
+}
+
+static int pme_unprepare(struct drm_panel *panel)
+{
+	pme_power_off(to_pme_panel(panel));
+
+	return 0;
+}
+
+/* Both halves together: twice the 720 + 24 + 16 + 24 of one link. */
+static const struct drm_display_mode pme_mode = {
+	.clock = (1440 + 48 + 32 + 48) * (2560 + 4 + 2 + 6) * 60 / 1000,
+	.hdisplay = 1440,
+	.hsync_start = 1440 + 48,
+	.hsync_end = 1440 + 48 + 32,
+	.htotal = 1440 + 48 + 32 + 48,
+	.vdisplay = 2560,
+	.vsync_start = 2560 + 4,
+	.vsync_end = 2560 + 4 + 2,
+	.vtotal = 2560 + 4 + 2 + 6,
+	.width_mm = 64,
+	.height_mm = 114,
+	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+};
+
+static int pme_get_modes(struct drm_panel *panel, struct drm_connector *connector)
+{
+	struct drm_display_mode *mode;
+
+	mode = drm_mode_duplicate(connector->dev, &pme_mode);
+	if (!mode)
+		return -ENOMEM;
+
+	drm_mode_set_name(mode);
+	drm_mode_probed_add(connector, mode);
+
+	connector->display_info.width_mm = pme_mode.width_mm;
+	connector->display_info.height_mm = pme_mode.height_mm;
+	connector->display_info.bpc = 8;
+
+	return 1;
+}
+
+static const struct drm_panel_funcs pme_panel_funcs = {
+	.prepare = pme_prepare,
+	.disable = pme_disable,
+	.unprepare = pme_unprepare,
+	.get_modes = pme_get_modes,
+};
+
+static int pme_probe(struct mipi_dsi_device *dsi)
+{
+	static const struct mipi_dsi_device_info info = { "pme-right", 0, NULL };
+	struct device *dev = &dsi->dev;
+	struct mipi_dsi_host *right_host;
+	struct device_node *right;
+	struct pme_panel *pme;
+	int i, ret;
+
+	pme = devm_drm_panel_alloc(dev, struct pme_panel, panel,
+				   &pme_panel_funcs, DRM_MODE_CONNECTOR_DSI);
+	if (IS_ERR(pme))
+		return PTR_ERR(pme);
+
+	pme->vddio = devm_regulator_get(dev, "vddio");
+	if (IS_ERR(pme->vddio))
+		return dev_err_probe(dev, PTR_ERR(pme->vddio), "no vddio\n");
+
+	pme->lab = devm_regulator_get(dev, "lab");
+	if (IS_ERR(pme->lab))
+		return dev_err_probe(dev, PTR_ERR(pme->lab), "no lab\n");
+
+	pme->ibb = devm_regulator_get(dev, "ibb");
+	if (IS_ERR(pme->ibb))
+		return dev_err_probe(dev, PTR_ERR(pme->ibb), "no ibb\n");
+
+	/* Leave the bootloader's picture alone until the first prepare. */
+	pme->reset = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
+	if (IS_ERR(pme->reset))
+		return dev_err_probe(dev, PTR_ERR(pme->reset), "no reset pin\n");
+
+	right = of_graph_get_remote_node(dev->of_node, 1, -1);
+	if (!right)
+		return dev_err_probe(dev, -ENODEV, "right link not described\n");
+
+	right_host = of_find_mipi_dsi_host_by_node(right);
+	of_node_put(right);
+	if (!right_host)
+		return dev_err_probe(dev, -EPROBE_DEFER, "right link not ready\n");
+
+	pme->dsi[0] = dsi;
+	pme->dsi[1] = devm_mipi_dsi_device_register_full(dev, right_host, &info);
+	if (IS_ERR(pme->dsi[1]))
+		return dev_err_probe(dev, PTR_ERR(pme->dsi[1]), "right link failed\n");
+
+	mipi_dsi_set_drvdata(dsi, pme);
+	pme->panel.prepare_prev_first = true;
+
+	ret = drm_panel_of_backlight(&pme->panel);
+	if (ret)
+		return dev_err_probe(dev, ret, "no backlight\n");
+
+	drm_panel_add(&pme->panel);
+
+	for (i = 0; i < ARRAY_SIZE(pme->dsi); i++) {
+		pme->dsi[i]->lanes = 4;
+		pme->dsi[i]->format = MIPI_DSI_FMT_RGB888;
+		pme->dsi[i]->mode_flags = MIPI_DSI_CLOCK_NON_CONTINUOUS |
+					  MIPI_DSI_MODE_NO_EOT_PACKET;
+
+		ret = devm_mipi_dsi_attach(dev, pme->dsi[i]);
+		if (ret) {
+			drm_panel_remove(&pme->panel);
+			return dev_err_probe(dev, ret, "link %d not attached\n", i);
+		}
+	}
+
+	return 0;
+}
+
+static void pme_remove(struct mipi_dsi_device *dsi)
+{
+	struct pme_panel *pme = mipi_dsi_get_drvdata(dsi);
+
+	drm_panel_remove(&pme->panel);
+}
+
+static const struct of_device_id pme_of_match[] = {
+	{ .compatible = "htc,pme-tianma-hx8396c2" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, pme_of_match);
+
+static struct mipi_dsi_driver pme_driver = {
+	.probe = pme_probe,
+	.remove = pme_remove,
+	.driver = {
+		.name = "panel-htc-pme-hx8396c2",
+		.of_match_table = pme_of_match,
+		.dev_groups = pme_groups,
+	},
+};
+module_mipi_dsi_driver(pme_driver);
+
+MODULE_DESCRIPTION("HTC 10 Tianma HX8396-C2 dual DSI command mode panel");
+MODULE_LICENSE("GPL");

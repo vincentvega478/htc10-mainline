@@ -1,0 +1,4 @@
+#!/bin/bash
+# Puts our libcamera, both colour files and camera-start on the phone and switches them on. Close the Camera app first.
+cd ~/htc10-linux/src; T=$(mktemp -d); mkdir -p $T/libcamera $T/colours; cp -a libcamera/out/usr/local/{lib,libexec,share} $T/libcamera/; cp nura/phone/camera/{imx377,s5k4e6}.yaml $T/colours/; cp nura/phone/camera/camera-start $T/
+tar -c --owner=0 --group=0 -C $T . | ssh htc10-test 'pidof snapshot && { echo "Camera app is open"; exit 1; }; H=/nura/htc10/camera; tar -x -C $H && chmod 755 $H $H/camera-start && cp $H/colours/*.yaml /nura/usr/share/libcamera/ipa/softisp/ && sh $H/camera-start; tail -1 /run/camera.log; chroot /nura sh -c "ldd /usr/bin/cam | grep libcamera; ldd /usr/local/lib/libcamera/ipa/ipa_softisp.so | grep -i \"not found\|error\""; sync'; rm -r $T

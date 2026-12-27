@@ -1,0 +1,10 @@
+#!/bin/sh
+# Runs in the Nura session (from nura-session): gives camera apps their pictures (PipeWire + WirePlumber).
+# Sound stays with PulseAudio (package pulseaudio-wireplumber). Waits for the drivers (camera-start).
+[ -e ~/.config/user-dirs.dirs ] || xdg-user-dirs-update # the Camera app saves nothing without a Pictures folder
+export LIBCAMERA_SOFTISP_MODE=gpu
+i=0; while [ $i -lt 300 ] && [ "$(cat /sys/class/video4linux/v4l-subdev*/name 2>/dev/null | grep -cE '^(imx377|s5k4e6) ')" -lt 2 ]; do sleep 1; i=$((i+1)); done
+sleep 1
+pipewire & P=$!
+i=0; while [ ! -e $XDG_RUNTIME_DIR/pipewire-0 ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+wireplumber & wait $P

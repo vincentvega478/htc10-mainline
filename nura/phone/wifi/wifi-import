@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+# Turn the networks of a wpa_supplicant file (stdin) into NetworkManager files in the folder argv[1]. Prints only how many, never names or passwords.
+import sys,os,re,uuid
+def blocks(t):
+    for m in re.finditer(r'^\s*network\s*=\s*\{(.*?)^\s*\}',t,re.M|re.S):
+        d={}
+        for l in m.group(1).split('\n'):
+            l=l.strip()
+            if l and l[0]!='#' and '=' in l: k,v=l.split('=',1); d[k.strip()]=v.strip()
+        yield d
+def raw(v): # "text", P"text with \xNN" or hex
+    if v[:1]=='"': return v[1:v.rindex('"')].encode()
+    if v[:2]=='P"': return v[2:v.rindex('"')].encode().decode('unicode_escape').encode('latin-1')
+    return bytes.fromhex(v)
+def esc(s): # GLib key file text
+    s=s.replace('\\','\\\\'); n=len(s)-len(s.lstrip(' ')); return '\\s'*n+s[n:]
+D=sys.argv[1]; n=bad=0; os.umask(0o077)
+for d in blocks(sys.stdin.read()):
+    try:
+        s=raw(d['ssid']); km=d.get('key_mgmt','WPA-PSK').split(); p=d.get('psk') or d.get('sae_password'); u=str(uuid.uuid5(uuid.NAMESPACE_DNS,'htc10-'+s.hex()))
+        o=['[connection]','id='+esc(s.decode('utf-8','replace')),'uuid='+u,'type=wifi','autoconnect-priority=%d'%int(d.get('priority',0)),'','[wifi]','mode=infrastructure','ssid='+''.join('%d;'%b for b in s)]
+        if d.get('scan_ssid')=='1': o.append('hidden=true')
+        if p:
+            v=p[1:p.rindex('"')] if p[0]=='"' else p
+            if km==['SAE']: k='sae'
+            elif any('PSK' in x for x in km): k='wpa-psk'
+            else: raise ValueError
+            o+=['','[wifi-security]','key-mgmt='+k,'psk='+esc(v)]
+        elif 'NONE' not in km or any(x.startswith('wep_key') for x in d): raise ValueError
+        o+=['','[ipv4]','method=auto','','[ipv6]','method=auto','']
+        f=os.path.join(D,'htc10-%s.nmconnection'%u[:8])
+        with open(f+'.new','w') as h: h.write('\n'.join(o))
+        os.chmod(f+'.new',0o600); os.replace(f+'.new',f); n+=1
+    except (KeyError,ValueError): bad+=1
+print('%d networks taken over%s'%(n,', %d not understood'%bad if bad else '')); sys.exit(0 if n or not bad else 1)

@@ -1,0 +1,169 @@
+/dts-v1/;
+/plugin/;
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
+#include <dt-bindings/soc/qcom,apr.h>
+#include <dt-bindings/sound/qcom,wcd9335.h>
+#include "../wcd/chip.dtsi"
+/*
+ * Sound for the running test 14. Numbers are the phandles of its board file:
+ * 0x01 interrupts, 0x11 mailbox, 0x1a clocks, 0x1d rpm clocks, 0x29 rpm power, 0x34 pins, 0x44 pm8994 pins,
+ * 0x99 i2c pins, 0xa8/0xaa adsp signals, 0xa9 adsp memory, 0xab lpass iommu.
+ * The adsp node is a new one: labels inside existing nodes would get no phandle.
+ */
+/ {
+	fragment@0 {
+		target-path = "/soc@0/pinctrl@1010000";
+		__overlay__ {
+			amp_i2s: amp-i2s-state {
+				clk-pins { pins = "gpio58", "gpio59"; function = "qua_mi2s"; drive-strength = <8>; bias-disable; };
+				data-pins { pins = "gpio60", "gpio61"; function = "qua_mi2s"; drive-strength = <8>; bias-disable; };
+			};
+		};
+	};
+	fragment@1 {
+		target-path = "/soc@0/spmi@400f000/pmic@0/gpio@c000";
+		__overlay__ {
+			amp_reset: amp-reset-state { pins = "gpio4"; function = "normal"; bias-disable; power-source = <2>; };
+		};
+	};
+	fragment@2 {
+		target-path = "/soc@0/iommu@1600000";
+		__overlay__ { status = "okay"; };
+	};
+	fragment@3 {
+		target-path = "/soc@0";
+		__overlay__ {
+			i2c-amp@75b5000 {
+				compatible = "qcom,i2c-qup-v2.2.1";
+				reg = <0x75b5000 0x1000>;
+				interrupts = <0 101 4>;
+				clocks = <0x1a 0x84 0x1a 0x81>;
+				clock-names = "core", "iface";
+				clock-frequency = <400000>;
+				pinctrl-names = "default";
+				pinctrl-0 = <0x99>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				amp: amplifier@34 {
+					compatible = "htc,pme-tfa9888";
+					reg = <0x34>;
+					reset-gpios = <0x44 4 0>;
+					pinctrl-names = "default";
+					pinctrl-0 = <&amp_reset>, <&amp_i2s>;
+					#sound-dai-cells = <0>;
+				};
+			};
+			adsp-sound@9300000 {
+				compatible = "qcom,msm8996-adsp-pil";
+				reg = <0x9300000 0x80000>;
+				interrupts-extended = <0x01 0 162 1>, <0xa8 0 1>, <0xa8 1 1>, <0xa8 2 1>, <0xa8 3 1>;
+				interrupt-names = "wdog", "fatal", "ready", "handover", "stop-ack";
+				clocks = <0x1d 0>;
+				clock-names = "xo";
+				memory-region = <0xa9>;
+				qcom,smem-states = <0xaa 0>;
+				qcom,smem-state-names = "stop";
+				power-domains = <0x29 0>;
+				power-domain-names = "cx";
+				firmware-name = "htc10-adsp/adsp.mdt";
+				smd-edge {
+					interrupts = <0 156 1>;
+					label = "lpass";
+					mboxes = <0x11 8>;
+					qcom,smd-edge = <1>;
+					qcom,remote-pid = <2>;
+					apr {
+						power-domains = <0x1a 2>;
+						compatible = "qcom,apr-v2";
+						qcom,smd-channels = "apr_audio_svc";
+						qcom,domain = <APR_DOMAIN_ADSP>;
+						#address-cells = <1>;
+						#size-cells = <0>;
+						service@3 { reg = <APR_SVC_ADSP_CORE>; compatible = "qcom,q6core"; };
+						service@4 {
+							compatible = "qcom,q6afe";
+							reg = <APR_SVC_AFE>;
+							q6afedai: dais {
+								compatible = "qcom,q6afe-dais";
+								#address-cells = <1>;
+								#size-cells = <0>;
+								#sound-dai-cells = <1>;
+								dai@22 { reg = <QUATERNARY_MI2S_RX>; qcom,sd-lines = <1>; };
+							};
+						};
+						service@7 {
+							compatible = "qcom,q6asm";
+							reg = <APR_SVC_ASM>;
+							q6asmdai: dais {
+								compatible = "qcom,q6asm-dais";
+								#address-cells = <1>;
+								#size-cells = <0>;
+								#sound-dai-cells = <1>;
+								iommus = <0xab 1>;
+								/* An overlay adds children in reverse; the driver counts them: 0 must end up first. */
+								/* 0 plays, 1 records */
+								dai@1 { reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>; direction = <Q6ASM_DAI_TX>; };
+								dai@0 { reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>; direction = <Q6ASM_DAI_RX>; };
+							};
+						};
+						service@8 {
+							compatible = "qcom,q6adm";
+							reg = <APR_SVC_ADM>;
+							q6routing: routing { compatible = "qcom,q6adm-routing"; #sound-dai-cells = <0>; };
+						};
+					};
+				};
+			};
+			htc10-sound {
+				compatible = "htc,pme-sndcard";
+				model = "HTC 10";
+				/* AMIC1, 3 and 4 are the phone's own microphones, AMIC2 is the one of a headset */
+				audio-routing = "RX_BIAS", "MCLK", "MIC BIAS1", "MCLK", "MIC BIAS2", "MCLK", "MIC BIAS3", "MCLK",
+					"MIC BIAS4", "MCLK", "AMIC1", "MIC BIAS1", "AMIC2", "MIC BIAS2", "AMIC3", "MIC BIAS3",
+					"AMIC4", "MIC BIAS4";
+				mm1-dai-link {
+					link-name = "MultiMedia1";
+					cpu { sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>; };
+				};
+				mm2-dai-link {
+					link-name = "MultiMedia2";
+					cpu { sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>; };
+				};
+				speaker-dai-link {
+					link-name = "Speaker";
+					cpu { sound-dai = <&q6afedai QUATERNARY_MI2S_RX>; };
+					platform { sound-dai = <&q6routing>; };
+					codec { sound-dai = <&amp>; };
+				};
+				mics-dai-link {
+					link-name = "Microphones";
+					cpu { sound-dai = <&q6afedai SLIMBUS_0_TX>; };
+					platform { sound-dai = <&q6routing>; };
+					codec { sound-dai = <&wcd9335 AIF1_CAP>; };
+				};
+				headphones-dai-link {
+					link-name = "Headphones";
+					cpu { sound-dai = <&q6afedai SLIMBUS_6_RX>; };
+					platform { sound-dai = <&q6routing>; };
+					codec { sound-dai = <&wcd9335 AIF4_PB>; };
+				};
+			};
+			/* Taken instead when the sound chip does not answer (snd_soc_htc_pme jack=0) */
+			htc10-speaker {
+				compatible = "htc,pme-speaker";
+				model = "HTC 10";
+				mm1-dai-link {
+					link-name = "MultiMedia1";
+					cpu { sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>; };
+				};
+				speaker-dai-link {
+					link-name = "Speaker";
+					cpu { sound-dai = <&q6afedai QUATERNARY_MI2S_RX>; };
+					platform { sound-dai = <&q6routing>; };
+					codec { sound-dai = <&amp>; };
+				};
+			};
+		};
+	};
+};

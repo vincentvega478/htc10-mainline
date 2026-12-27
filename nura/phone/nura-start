@@ -1,0 +1,80 @@
+#!/bin/sh
+# Show Phosh from /nura on the phone's screen, next to the running test system. nura-start [renderer: gpu (graphics chip)|pixman|gles2 (software)] [scale]
+cd "$(dirname "$0")"; R=/nura; [ -x $R/usr/bin/phoc ] || { echo "Nura is not in memory yet"; exit 1; }; [ -s /run/nura.pid ] && kill -0 $(cat /run/nura.pid) 2>/dev/null && { echo "already running"; exit 1; }
+m() { grep -q " $R$1 " /proc/mounts; }
+m /proc || mount -t proc proc $R/proc; m /sys || mount -t sysfs sys $R/sys; m /dev || mount --bind /dev $R/dev; m /dev/pts || mount --bind /dev/pts $R/dev/pts; m /dev/shm || mount --bind /dev/shm $R/dev/shm; m /run || mount -t tmpfs -o mode=755 run $R/run
+cp /etc/resolv.conf $R/etc/; chmod 1777 $R/tmp
+echo advise > /sys/kernel/mm/transparent_hugepage/shmem_enabled 2>/dev/null # 2 MB pages for shared pictures, only for programs that ask (phosh-fast.so)
+[ -e /run/gl-ok ] && touch $R/run/gl-ok # seen by nura-inside, which has its own /run
+# Test 10 starts with the graphics rail at 0.905 V, above the memory rail: lower it to 0.855 V before the chip is first used (works only while it is off; "error" is normal, it never stays loaded)
+case $(uname -r) in *-test10) dmesg | grep -q "gfxvset: write 0, now 9b" || insmod $PWD/gfxvset.ko 2>/dev/null; dmesg | grep -q "gfxvset: write 0, now 9b" || { echo "graphics voltage not lowered: stopped"; exit 1; };; esac
+printf '[core]\nxwayland=false\n[output:DSI-1]\nscale = %s\n' ${2:-3.5} > $R/etc/phoc-htc10.ini
+cat > $R/usr/local/bin/nura-session <<'S'
+#!/bin/sh
+# phosh-fast.so: redraws faster when the picture turns, see src/nura/phosh-fast
+F=/usr/local/lib/phosh-fast.so; [ -e $F ] && [ ! -e /etc/no-phosh-fast ] || F=
+timeout 5 pulseaudio --start >/tmp/pulse-start.log 2>&1 # before Phosh: if Phosh starts it, its volume slider stays dead when headphones are plugged in
+${F:+env LD_PRELOAD=$F} /usr/libexec/phosh -U >/tmp/phosh.log 2>&1 &
+nura-wake >/tmp/wake.log 2>&1 &
+[ -x /usr/local/bin/nura-buzz ] && nura-buzz >/tmp/buzz.log 2>&1 &
+[ -x /usr/local/bin/nura-camera ] && nura-camera >/tmp/camera.log 2>&1 &
+[ -w /dev/rfkill ] && /usr/libexec/gsd-rfkill >/tmp/rfkill.log 2>&1 & # the Bluetooth switch in the top menu and in Settings
+[ -x /usr/local/bin/shairport-sync ] && /usr/local/bin/shairport-sync -c /usr/local/etc/shairport-sync.conf >/tmp/airplay.log 2>&1 & # AirPlay 2 receiver "HTC 10", see src/nura/phone/airplay
+[ -x /usr/bin/spotifyd ] && spotifyd --no-daemon --backend pulseaudio --device-name "HTC 10" --device-type smartphone --bitrate 320 --use-mpris --dbus-type session --no-audio-cache --volume-controller soft-volume --zeroconf-port 5354 >/tmp/spotify.log 2>&1 & # Spotify Connect "HTC 10" (Alpine spotifyd 0.4.2): sign-in comes from the Spotify app each time, nothing stored
+[ -x /usr/local/bin/nura-onesound ] && nura-onesound >/tmp/onesound.log 2>&1 & # one player at a time: a player that starts pauses the others
+/usr/libexec/gsd-media-keys >/tmp/media-keys.log 2>&1 & # volume keys, buttons on a headset; the power button and suspend are switched off for it in 90_htc10.gschema.override
+sleep 2; squeekboard >/tmp/osk.log 2>&1 &
+wait
+S
+cat > $R/usr/local/bin/nura-inside <<'S'
+#!/bin/sh
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LANG=C.UTF-8
+grep -q '^user:' /etc/passwd || adduser -D -u 10000 -h /home/user user; for g in video input render seat audio; do addgroup user $g 2>/dev/null; done
+# What the login service remembers of the last desktop is no longer true; its folder for the user is our own, so that it need not make one.
+rm -f /run/systemd/sessions/* /run/systemd/users/* /run/systemd/seats/*; mkdir -p /run/user/10000; mountpoint -q /run/user/10000 || mount -t tmpfs -o mode=700,uid=10000,gid=10000 tmpfs /run/user/10000
+mkdir -p /run/dbus /run/udev; install -d -m 700 -o user -g user /run/user/10000
+/sbin/udevd --daemon 2>/dev/null || udevd --daemon; for s in input drm graphics backlight; do udevadm trigger --action=add --subsystem-match=$s; done; udevadm settle -t 5
+for b in /sys/class/backlight/*/brightness; do chgrp video $b; chmod g+w $b; done # for nura-wake
+b=/sys/module/htcvib/parameters/button_mv; [ -e $b ] && chgrp video $b && chmod g+w $b # for nura-buzz
+[ -e /dev/rfkill ] && chgrp video /dev/rfkill && chmod g+rw /dev/rfkill # for gsd-rfkill
+dbus-uuidgen --ensure; rm -f /run/dbus/dbus.pid; dbus-daemon --system --fork
+[ -x /usr/libexec/openrc-settingsd ] && /usr/libexec/openrc-settingsd >/tmp/settingsd.log 2>&1 & # device name, model and kernel on the About page of Settings (/etc/machine-info)
+# AirPlay 2 (src/nura/phone/airplay): avahi makes the phone findable on Wi-Fi, nqptp keeps the timing (needs ports 319/320, so root); the receiver itself starts in nura-session
+[ -x /usr/local/bin/nqptp ] && [ -e /etc/avahi/avahi-htc10.conf ] && { mkdir -p /run/avahi-daemon; avahi-daemon -D -f /etc/avahi/avahi-htc10.conf >/tmp/avahi.log 2>&1; /usr/local/bin/nqptp >/tmp/nqptp.log 2>&1 & }
+SEATD_VTBOUND=0 seatd -g seat >/tmp/seatd.log 2>&1 & sleep 1
+# gpu = the compositor draws with the graphics chip, and GTK 4 programs too when /run/gl-ok is there (test 14 and later; older drivers: graphics memory errors)
+case $1 in gpu) R=gles2; X="GSK_RENDERER=cairo"; [ -e /run/gl-ok ] && X="GSK_RENDERER=gl";; gpu-all) R=gles2 X="A=1";; *) R=$1 X="LIBGL_ALWAYS_SOFTWARE=1 WLR_RENDERER_ALLOW_SOFTWARE=1 GSK_RENDERER=cairo";; esac
+C="cd; export XDG_RUNTIME_DIR=/run/user/10000 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Phosh:GNOME LIBSEAT_BACKEND=seatd WLR_BACKENDS=drm,libinput WLR_RENDERER=$R WLR_DRM_DEVICES=/dev/dri/card0 $X $(cat /etc/nura-env 2>/dev/null); exec dbus-run-session -- phoc -S -C /etc/phoc-htc10.ini -E nura-session"
+# nura-login opens a real login session: Phosh changes the brightness only through that. Without it the desktop starts as before.
+[ -x /usr/local/bin/nura-login ] && [ -e /etc/pam.d/nura-login ] && exec /usr/local/bin/nura-login user /bin/sh -c "$C"
+exec su user -s /bin/sh -c "$C"
+S
+[ -e $PWD/marks-check ] && sh $PWD/marks-check # normally already done by "start"
+# Our build of the graphics driver (keeps finished shaders): only with the graphics chip and only if Mesa has exactly this version. The original stays in /usr/lib; /usr/local/lib is looked at first.
+# The mark stays if the compositor does not live for a minute (only the desktop's own phoc counts, not test screens): then Nura starts again with the original. Remove $H/driver-trying to try ours again.
+H=$PWD; D=$(ls $R/usr/lib | grep '^libgallium-.*\.so$' | head -1); OURS=; mkdir -p $R/usr/local/lib; rm -f $R/usr/local/lib/libgallium-*.so $R/usr/local/bin/phoc
+# With it comes our build of the compositor (the old picture stays while the picture turns, see src/phoc), only if exactly this version is installed; the original stays in /usr/bin.
+V=$(awk '/^P:/{p=$0} p=="P:phoc" && /^V:/{print substr($0,3); exit}' $R/lib/apk/db/installed 2>/dev/null)
+if [ "${1:-gpu}" = gpu ] && [ -n "$D" ] && [ -s $H/driver/$D ] && [ ! -e $H/driver-trying ]; then
+ date > $H/driver-trying; ln $H/driver/$D $R/usr/local/lib/$D 2>/dev/null || cp $H/driver/$D $R/usr/local/lib/; OURS=1
+ [ -n "$V" ] && [ -s $H/driver/phoc-$V ] && cp $H/driver/phoc-$V $R/usr/local/bin/phoc && chmod 755 $R/usr/local/bin/phoc; sync
+fi
+[ -e $R/etc/machine-info ] || cp machine-info $R/etc/ 2>/dev/null; [ "$(cat $R/etc/hostname 2>/dev/null)" = localhost ] && hostname > $R/etc/hostname
+mkdir -p $R/etc/elogind/logind.conf.d; cp logind-htc10.conf $R/etc/elogind/logind.conf.d/90-htc10.conf # power button and suspend must do nothing
+cp nura-wake $R/usr/local/bin/; [ -e airplay/nura-onesound ] && cp airplay/nura-onesound $R/usr/local/bin/; [ -e vibration/nura-buzz ] && cp vibration/nura-buzz $R/usr/local/bin/; [ -e camera/nura-camera ] && cp camera/nura-camera $R/usr/local/bin/; [ -e login/nura-login ] && cp login/nura-login $R/usr/local/bin/ && cp login/nura-login.pam $R/etc/pam.d/nura-login; chmod 755 $R/usr/local/bin/nura-*; for p in $(pidof screen-status); do kill $p; done
+for p in $(ps -o pid,args | awk '/[s]creen-status/{print $1}'); do kill $p; done
+cd /; setsid chroot $R /usr/local/bin/nura-inside ${1:-gpu} >/run/nura.log 2>&1 </dev/null & N=$!; echo $N > /run/nura.pid; echo started${OURS:+ with our graphics driver}
+[ -n "$OURS" ] && setsid sh -c "d() { for p in \$(pidof phoc); do grep -q phoc-htc10.ini /proc/\$p/cmdline 2>/dev/null && echo \$p; done; }; sleep 15; a=\$(d); [ -z \"\$a\" ] || sleep 45; [ \"\$(cat /run/nura.pid 2>/dev/null)\" = $N ] || exit; if [ -n \"\$a\" ] && [ \"\$(d)\" = \"\$a\" ]; then rm -f $H/driver-trying; sync; else echo \"our graphics driver or compositor failed: back to the originals\" > /run/driver.log; sh $H/nura-stop; sh $H/nura-start ${1:-gpu} ${2:-3.5}; fi" >/dev/null 2>&1 </dev/null &
+# Volume keys and sound; leaves sound off after a crash, see the file.
+[ -x $H/sound/sound-start ] && setsid sh $H/sound/sound-start >/dev/null 2>&1 </dev/null &
+# Home button (fingerprint sensor); starts after the sound, because both need the same drivers.
+[ -x $H/finger/finger-start ] && setsid sh $H/finger/finger-start >/dev/null 2>&1 </dev/null &
+# Cameras; the last of the three, for the same reason.
+[ -x $H/camera/camera-start ] && setsid sh $H/camera/camera-start >/dev/null 2>&1 </dev/null &
+# Motion and light sensors (auto-rotate, automatic brightness); after the cameras, for the same reason.
+[ -x $H/sensors/sensor-start ] && setsid sh $H/sensors/sensor-start >/dev/null 2>&1 </dev/null &
+# Bluetooth; after the sensors, for the same reason.
+[ -x $H/bluetooth/bluetooth-start ] && setsid sh $H/bluetooth/bluetooth-start >/dev/null 2>&1 </dev/null &
+# Settings and the top bar handle Wi-Fi through NetworkManager in Nura; this looks after it from outside and takes Wi-Fi back when that fails or Nura is stopped.
+[ -x $H/wifi/wifi-nura ] && setsid sh $H/wifi/wifi-nura >/dev/null 2>&1 </dev/null &
+exit 0

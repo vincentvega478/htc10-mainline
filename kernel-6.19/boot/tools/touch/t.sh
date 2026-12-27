@@ -1,0 +1,1 @@
+insmod /tmp/t/touchlive.ko supplies=none; sleep 2; ls /sys/bus/i2c/devices /sys/bus/rmi4/devices; grep -E "gpio(27|28|84|89|125) " /sys/kernel/debug/gpio; grep -E "N: Name|H: Hand" /proc/bus/input/devices; grep -iE "rmi|qup|i2c" /proc/interrupts

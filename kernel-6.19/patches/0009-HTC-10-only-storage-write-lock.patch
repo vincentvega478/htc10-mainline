@@ -1,0 +1,230 @@
+HTC 10 ONLY, not for upstream: write lock for the internal storage. Everything is read-only except partition 63
+
+Base: msm8996-mainline/linux, branch msm8996-stable-6.19.y, commit 1aed438cb5f49d7a61593f764d4a82f83b14114f (6.19.5)
+
+diff --git a/include/linux/mmc/htc_p63.h b/include/linux/mmc/htc_p63.h
+new file mode 100644
+--- /dev/null
++++ b/include/linux/mmc/htc_p63.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/* HTC 10: the only part of the internal storage that may ever be written: p63, the old Android data. The next sector belongs to the modem (cradio). */
++#ifndef _HTC_P63_H
++#define _HTC_P63_H
++#define HTC_P63_START	9469952U
++#define HTC_P63_SECTORS	50888704U
++#define HTC_P63_END	(HTC_P63_START + HTC_P63_SECTORS)
++#endif
+diff --git a/block/partitions/core.c b/block/partitions/core.c
+--- a/block/partitions/core.c
++++ b/block/partitions/core.c
+@@ -10,6 +10,7 @@
+ #include <linux/ctype.h>
+ #include <linux/vmalloc.h>
+ #include <linux/raid/detect.h>
++#include <linux/mmc/htc_p63.h>
+ #include "check.h"
+ 
+ static int (*const check_part[])(struct parsed_partitions *) = {
+@@ -329,6 +330,9 @@
+ 
+ 	bdev->bd_start_sect = start;
+ 	bdev_set_nr_sectors(bdev, len);
++	/* HTC 10: every part of the internal storage except p63 starts read-only. */
++	if (disk->major == MMC_BLOCK_MAJOR && !(start == HTC_P63_START && len == HTC_P63_SECTORS))
++		bdev_set_flag(bdev, BD_READ_ONLY);
+ 
+ 	pdev = &bdev->bd_device;
+ 	dname = dev_name(ddev);
+diff --git a/drivers/mmc/core/block.c b/drivers/mmc/core/block.c
+--- a/drivers/mmc/core/block.c
++++ b/drivers/mmc/core/block.c
+@@ -2607,7 +2607,7 @@
+ 	md->disk->fops = &mmc_bdops;
+ 	md->disk->private_data = md;
+ 	md->parent = parent;
+-	set_disk_ro(md->disk, md->read_only || default_ro);
++	set_disk_ro(md->disk, true); /* HTC 10: opened by hand (force_ro), and then only for p63, see htc_mmc_check() */
+ 	if (area_type & MMC_BLK_DATA_AREA_RPMB)
+ 		md->disk->flags |= GENHD_FL_NO_PART;
+ 
+@@ -3004,6 +3004,8 @@
+ {
+ 	int idx, ret;
+ 
++	return 0; /* HTC 10: do not show the boot and secure (RPMB) areas at all */
++
+ 	if (!mmc_card_mmc(card))
+ 		return 0;
+ 
+diff --git a/drivers/mmc/core/core.c b/drivers/mmc/core/core.c
+--- a/drivers/mmc/core/core.c
++++ b/drivers/mmc/core/core.c
+@@ -26,6 +26,7 @@
+ #include <linux/of.h>
+ 
+ #include <linux/mmc/card.h>
++#include <linux/mmc/htc_p63.h>
+ #include <linux/mmc/host.h>
+ #include <linux/mmc/mmc.h>
+ #include <linux/mmc/sd.h>
+@@ -294,11 +295,118 @@
+ 	}
+ }
+ 
++/*
++ * HTC 10: the internal storage also holds the bootloader, modem and security
++ * areas. Only commands on this list ever reach the chip: identify, read, and
++ * settings that are lost at power-off. No writing, erasing, write protection,
++ * passwords, boot settings or maker commands, from anywhere in the system.
++ * The one exception is p63 (the old Android data): htc_p63_write opens it for
++ * plain block writes that lie completely inside it. Nothing opens the rest.
++ */
++static bool htc_p63_write;
++module_param(htc_p63_write, bool, 0600);
++MODULE_PARM_DESC(htc_p63_write, "Allow writing to p63 of the internal storage (default: no writing at all)");
++
++/* Bits of the block count command that only describe the transfer. Not allowed: "packed", which hides more addresses in the data. */
++#define HTC_CMD23_OK	(BIT(31) | BIT(29) | 0xffff)
++
++static bool htc_mmc_cmd_ok(const struct mmc_command *cmd)
++{
++	u8 index = (cmd->arg >> 16) & 0xff;
++
++	switch (cmd->opcode) {
++	case MMC_GO_IDLE_STATE:
++	case MMC_SEND_OP_COND:
++	case MMC_ALL_SEND_CID:
++	case MMC_SET_RELATIVE_ADDR:
++	case MMC_SLEEP_AWAKE:
++	case MMC_SELECT_CARD:
++	case MMC_SEND_EXT_CSD:
++	case MMC_SEND_CSD:
++	case MMC_SEND_CID:
++	case MMC_STOP_TRANSMISSION:
++	case MMC_SEND_STATUS:
++	case MMC_BUS_TEST_R:
++	case MMC_BUS_TEST_W:	/* bus pattern, does not touch the memory */
++	case MMC_SET_BLOCKLEN:
++	case MMC_READ_SINGLE_BLOCK:
++	case MMC_READ_MULTIPLE_BLOCK:
++	case MMC_SEND_TUNING_BLOCK_HS200:
++		return true;
++	case MMC_SET_BLOCK_COUNT:
++		return !(cmd->arg & ~HTC_CMD23_OK);
++	case MMC_SWITCH:
++		if (((cmd->arg >> 24) & 0xff) != MMC_SWITCH_MODE_WRITE_BYTE)
++			return false;
++		switch (index) {
++		case EXT_CSD_FLUSH_CACHE:
++		case EXT_CSD_CACHE_CTRL:
++		case EXT_CSD_POWER_OFF_NOTIFICATION:
++		case EXT_CSD_HPI_MGMT:
++		case EXT_CSD_ERASE_GROUP_DEF:
++		case EXT_CSD_BUS_WIDTH:
++		case EXT_CSD_HS_TIMING:
++		case EXT_CSD_POWER_CLASS:
++			return true;
++		}
++		return false;
++	}
++	return false;
++}
++
++static bool htc_mmc_write_ok(struct mmc_host *host, struct mmc_request *mrq)
++{
++	struct mmc_command *cmd = mrq->cmd;
++	struct mmc_data *data = mrq->data;
++	u64 end;
++
++	if (!READ_ONCE(htc_p63_write) || !data || cmd->has_ext_addr)
++		return false;
++	if (cmd->opcode != MMC_WRITE_BLOCK && cmd->opcode != MMC_WRITE_MULTIPLE_BLOCK)
++		return false;
++	if ((data->flags & (MMC_DATA_WRITE | MMC_DATA_READ)) != MMC_DATA_WRITE)
++		return false;
++	/* Addresses count sectors only on this kind of card. */
++	if (!host->card || !mmc_card_mmc(host->card) || !mmc_card_blockaddr(host->card))
++		return false;
++	if (data->blksz != 512 || !data->blocks || (cmd->opcode == MMC_WRITE_BLOCK && data->blocks != 1))
++		return false;
++	if (mrq->sbc && (mrq->sbc->arg & 0xffff) != data->blocks)
++		return false;
++
++	end = (u64)cmd->arg + data->blocks;
++	return cmd->arg >= HTC_P63_START && end <= HTC_P63_END;
++}
++
++static int htc_mmc_check(struct mmc_host *host, struct mmc_request *mrq)
++{
++	bool ok = mrq->cmd;
++
++	/* The commands before and after must be harmless as well. */
++	if (mrq->sbc && (mrq->sbc->opcode != MMC_SET_BLOCK_COUNT || !htc_mmc_cmd_ok(mrq->sbc)))
++		ok = false;
++	if (mrq->stop && mrq->stop->opcode != MMC_STOP_TRANSMISSION)
++		ok = false;
++
++	if (ok && htc_mmc_cmd_ok(mrq->cmd) &&
++	    !(mrq->data && (mrq->data->flags & MMC_DATA_WRITE) && mrq->cmd->opcode != MMC_BUS_TEST_W))
++		return 0;
++	if (ok && htc_mmc_write_ok(host, mrq))
++		return 0;
++
++	pr_notice_ratelimited("%s: write lock: refused command %d, argument %08x\n", mmc_hostname(host),
++			      mrq->cmd ? (int)mrq->cmd->opcode : -1, mrq->cmd ? mrq->cmd->arg : 0);
++	return -EROFS;
++}
++
+ static int mmc_mrq_prep(struct mmc_host *host, struct mmc_request *mrq)
+ {
+ 	unsigned int i, sz = 0;
+ 	struct scatterlist *sg;
+ 
++	if (htc_mmc_check(host, mrq))
++		return -EROFS;
++
+ 	if (mrq->cmd) {
+ 		mrq->cmd->error = 0;
+ 		mrq->cmd->mrq = mrq;
+diff --git a/drivers/mmc/core/queue.c b/drivers/mmc/core/queue.c
+--- a/drivers/mmc/core/queue.c
++++ b/drivers/mmc/core/queue.c
+@@ -179,6 +179,8 @@
+ {
+ 	unsigned max_discard;
+ 
++	return; /* HTC 10: the write lock refuses every kind of erasing, so do not offer it */
++
+ 	max_discard = mmc_calc_max_discard(card);
+ 	if (!max_discard)
+ 		return;
+diff --git a/drivers/mmc/host/sdhci-msm.c b/drivers/mmc/host/sdhci-msm.c
+--- a/drivers/mmc/host/sdhci-msm.c
++++ b/drivers/mmc/host/sdhci-msm.c
+@@ -2532,6 +2532,11 @@
+ 	return ret;
+ }
+ 
++/* HTC 10: try the slow mode first, without needing a new image for the fast ones. */
++static uint mode;
++MODULE_PARM_DESC(mode, "Fastest storage mode: 0 = DDR52, 1 = HS200, 2 = HS400");
++module_param(mode, uint, 0400);
++
+ static int sdhci_msm_probe(struct platform_device *pdev)
+ {
+ 	struct sdhci_host *host;
+@@ -2560,6 +2565,13 @@
+ 	if (ret)
+ 		return ret;
+ 
++	if (mode < 2)
++		host->mmc->caps2 &= ~(MMC_CAP2_HS400 | MMC_CAP2_HS400_ES);
++	if (mode < 1) {
++		host->mmc->caps2 &= ~MMC_CAP2_HS200;
++		host->quirks2 |= SDHCI_QUIRK2_BROKEN_HS200;
++	}
++
+ 	/*
+ 	 * Based on the compatible string, load the required msm host info from
+ 	 * the data associated with the version info.

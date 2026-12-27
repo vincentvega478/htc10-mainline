@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: CC0-1.0
+# Back camera of the HTC 10. White points and colour matrices from HTC's camera files (libchromatix_*).
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      blackLevel: 4096
+  - Awb:
+      # Only white points the chip can really have; plain averaging ("grey") made rooms yellowish or bluish.
+      algorithm: bayes
+      AwbMode:
+        Auto:
+          lo: 2500
+          hi: 7500
+      priors:
+        - lux: 0
+          ct: [ 2000, 3000, 13000 ]
+          probability: [ 1.005, 1.0, 1.0 ]
+        - lux: 800
+          ct: [ 2000, 6000, 13000 ]
+          probability: [ 1.0, 1.01, 1.01 ]
+      transversePos: 0.08
+      transverseNeg: 0.08
+      colourGains:
+        - ct: 2300
+          gains: [ 1.0428, 3.5971 ]
+        - ct: 2850
+          gains: [ 1.3055, 2.8571 ]
+        - ct: 4000
+          gains: [ 1.6340, 2.1459 ]
+        - ct: 5000
+          gains: [ 1.9763, 1.8116 ]
+        - ct: 6500
+          gains: [ 2.3585, 1.4837 ]
+        - ct: 7500
+          gains: [ 2.3923, 1.3889 ]
+  - Ccm:
+      ccms:
+        - ct: 2850
+          ccm: [ 1.8890, -1.2220, 0.3330,
+                 -0.2367, 1.4533, -0.2167,
+                 0.0600, -0.8410, 1.7810 ]
+        - ct: 6500
+          ccm: [ 1.8890, -1.2220, 0.3330,
+                 -0.2367, 1.4533, -0.2167,
+                 0.0600, -0.8410, 1.7810 ]
+  - Adjust:
+  - Agc:
+      # Needs our libcamera (src/libcamera): the original does not know this chip and changes only 4% per picture.
+      AeConstraintMode:
+        Normal:
+          lower:
+            qLo: 0.98
+            qHi: 1.0
+            yTarget: 0.5
+      AeExposureMode:
+        Normal:
+          # first longer exposure, then gain; short times first, so that moving things stay sharp
+          exposureTime: [ 10000, 20000, 33000 ]
+          gain: [ 2.0, 6.0, 22.5 ]
+  - Af:
+      rest: 30 # nothing to focus on: about 3.5 m
+...

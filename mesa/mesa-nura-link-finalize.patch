@@ -1,0 +1,39 @@
+--- a/src/gallium/drivers/freedreno/freedreno_screen.c
++++ b/src/gallium/drivers/freedreno/freedreno_screen.c
+@@ -592,6 +592,13 @@
+ 
+    caps->shareable_shaders = is_ir3(screen);
+ 
++   /* Optimize shaders before they go into the disk cache, instead of again in
++    * every process that takes them out of it (2..30 ms per program on a530).
++    * FD_NO_LINK_FINALIZE=1 is the old behaviour, see ir3_disk_cache_init().
++    */
++   caps->call_finalize_nir_in_linker =
++      is_ir3(screen) && !debug_get_bool_option("FD_NO_LINK_FINALIZE", false);
++
+    /* Geometry shaders.. */
+    caps->max_geometry_output_vertices = 256;
+    caps->max_geometry_total_output_components = 2048;
+--- a/src/freedreno/ir3/ir3_disk_cache.cpp
++++ b/src/freedreno/ir3/ir3_disk_cache.cpp
+@@ -5,6 +5,8 @@
+ 
+ #include "nir_serialize.h"
+ 
++#include "util/u_debug.h"
++
+ #include "ir3_compiler.h"
+ #include "ir3_nir.h"
+ #include <type_traits>
+@@ -55,6 +57,11 @@
+    _mesa_blake3_format(timestamp, blake3);
+ 
+    uint64_t driver_flags = ir3_shader_debug_hash_key();
++
++   /* What gallium stores depends on this, never mix the two kinds: */
++   if (debug_get_bool_option("FD_NO_LINK_FINALIZE", false))
++      driver_flags |= 1ull << 62;
++
+    compiler->disk_cache = disk_cache_create(renderer, timestamp, driver_flags);
+ }
+ 

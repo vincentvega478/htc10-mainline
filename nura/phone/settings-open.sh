@@ -1,0 +1,8 @@
+# settings-open.sh: open Settings like its icon, take pictures, close, open again, open a page by name
+x=$(for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = phosh ] && echo $d; done | head -1); E=$(tr "\0" "\n" < $x/environ | grep -E "^(WAYLAND_DISPLAY|XDG_[A-Z_]*|DBUS_SESSION_BUS_ADDRESS|HOME|USER|LANG|PATH)=" | tr "\n" " "); u() { chroot /nura su user -s /bin/sh -c "env $E $1"; }; T="env NOWATCH=1 chroot /nura python3 /tmp/tap.py"
+shot() { u "grim -s 0.25 /tmp/s.png"; cp /nura/tmp/s.png /run/op-$1.png; }; gp() { for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = gnome-control-c ] && echo ${d#/proc/}; done | tail -1; }
+A="gdbus call --session --dest org.gnome.Settings --object-path /org/gnome/Settings --method org.freedesktop.Application.Activate {}"
+for p in $(gp); do kill $p; done; sleep .5; u "gdbus call --session --dest org.freedesktop.DBus --object-path / --method org.freedesktop.DBus.ReloadConfig" >/dev/null
+a=$(cut -d" " -f1 /proc/uptime); u "$A" >/dev/null; b=$(cut -d" " -f1 /proc/uptime); sleep 1.5; p=$(gp); echo "open $a -> answered $b; $(tr "\0" " " </proc/$p/cmdline) processor $(awk '{print ($14+$15)*10}' /proc/$p/stat) ms, helper in use: $(grep -c settings-list /proc/$p/maps)"; shot 1
+$T tap 600 1300 >/dev/null; shot 2; $T tap 1370 165 >/dev/null; echo "after closing: ${p} $( [ -d /proc/$p ] && echo runs || echo gone)"; u "$A" >/dev/null; sleep 1.5; shot 3
+$T tap 600 900 >/dev/null; shot 4; $T tap 1370 165 >/dev/null; u "gnome-control-center power" >/run/u.log 2>&1 & sleep 3; shot 5; echo "same program still fine: $(gp)"; dmesg | grep -iE "segfault|gpu fault" | tail -2

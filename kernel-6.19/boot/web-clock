@@ -1,0 +1,6 @@
+#!/bin/sh
+# Set the clock from a web server's answer, for networks that block the time service.
+for u in https://pkgs.tailscale.com https://dl-cdn.alpinelinux.org; do
+  set -- $(curl -sI -m 8 $u | sed -n 's/^[Dd]ate: [A-Za-z]*, \([0-9]*\) \([A-Za-z]*\) \([0-9]*\) \([0-9:]*\) GMT.*/\3 \2 \1 \4/p'); [ $# = 4 ] || continue
+  m=$(echo JanFebMarAprMayJunJulAugSepOctNovDec | awk -v m=$2 '{print (index($0,m)+2)/3}'); date -u -s "$(printf '%s-%02d-%s %s' $1 $m $3 $4)" >/dev/null && { echo "clock set from $u"; exit 0; }
+done; exit 1

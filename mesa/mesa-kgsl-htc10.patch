@@ -1,0 +1,83 @@
+diff --git a/src/freedreno/drm/kgsl/kgsl_bo.c b/src/freedreno/drm/kgsl/kgsl_bo.c
+index 1c49cfd..a64724a 100644
+--- a/src/freedreno/drm/kgsl/kgsl_bo.c
++++ b/src/freedreno/drm/kgsl/kgsl_bo.c
+@@ -314,6 +314,29 @@ dma_heap_alloc(uint64_t size)
+       ret = kgsl_pipe_safe_ioctl(ion_heap, _IOWR('I', 0, struct ion_allocation_data),
+                       &alloc_data);
+ 
++      if (ret) {
++         /* Kernels before 4.12 (e.g. msm-3.18) have the older ION interface:
++          * allocate a handle, export it as a dma-buf, drop the handle.
++          */
++         struct { size_t len, align; __u32 heap_id_mask, flags; int handle; } old_alloc = {
++            .len = size,
++            .align = 4096,
++            .heap_id_mask = 1U << 25, /* ION_SYSTEM_HEAP_ID on msm */
++            .flags = 0, /* uncached */
++         };
++         struct { int handle, fd; } share;
++         struct { int handle; } drop;
++
++         ret = kgsl_pipe_safe_ioctl(ion_heap, _IOC(_IOC_READ | _IOC_WRITE, 'I', 0, sizeof(old_alloc)), &old_alloc);
++         if (!ret) {
++            share.handle = drop.handle = old_alloc.handle;
++            share.fd = -1;
++            ret = kgsl_pipe_safe_ioctl(ion_heap, _IOC(_IOC_READ | _IOC_WRITE, 'I', 4, sizeof(share)), &share);
++            kgsl_pipe_safe_ioctl(ion_heap, _IOC(_IOC_READ | _IOC_WRITE, 'I', 1, sizeof(drop)), &drop);
++            alloc_data.fd = share.fd;
++         }
++      }
++
+       close(ion_heap);
+ 
+       if (ret)
+diff --git a/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c b/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
+index 8af845b..3232aae 100644
+--- a/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
++++ b/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
+@@ -95,8 +95,11 @@ flush_submit_list(struct list_head *submit_list)
+         .cmdlist = (uintptr_t) cmds,
+         .numcmds = cmd_idx,
+         .cmdsize = sizeof(struct kgsl_command_object),
+-        .synclist = (uintptr_t) &sync,
+-        .syncsize = sizeof(struct kgsl_command_syncpoint),
++        /* 3.18 kernels return EINVAL for a sync list with a zero count, so
++         * leave the pointer and size empty when there is nothing to wait for.
++         */
++        .synclist = sync_fence.fd != -1 ? (uintptr_t) &sync : 0,
++        .syncsize = sync_fence.fd != -1 ? sizeof(struct kgsl_command_syncpoint) : 0,
+         .numsyncs = sync_fence.fd != -1 ? 1 : 0,
+     };
+ 
+diff --git a/src/gallium/auxiliary/util/u_screen.c b/src/gallium/auxiliary/util/u_screen.c
+index d1399be..d78607a 100644
+--- a/src/gallium/auxiliary/util/u_screen.c
++++ b/src/gallium/auxiliary/util/u_screen.c
+@@ -277,7 +277,7 @@ equal_file_description(const void *key1, const void *key2)
+       return (ret == 0);
+ 
+    {
+-      static bool has_warned;
++      static bool has_warned = true; /* no kcmp() on the HTC 10 kernel */
+       if (!has_warned)
+          fprintf(stderr, "os_same_file_description couldn't determine if "
+                  "two DRM fds reference the same file description. (%s)\n"
+diff --git a/src/gallium/drivers/freedreno/freedreno_resource.c b/src/gallium/drivers/freedreno/freedreno_resource.c
+index c4e2245..30070e1 100644
+--- a/src/gallium/drivers/freedreno/freedreno_resource.c
++++ b/src/gallium/drivers/freedreno/freedreno_resource.c
+@@ -1935,6 +1935,13 @@ fd_layout_resource_for_handle(struct fd_resource *rsc, struct winsys_handle *han
+    else
+       rsc->layout.pitchalign = MAX2(rsc->layout.pitchalign, 5);
+ 
++   /* Screen memory (e.g. fb0 on msm8996: 5760 bytes per line) can have a
++    * smaller pitch alignment.  The hw takes any multiple of 64 bytes; draw to
++    * it with FD_MESA_DEBUG=sysmem, a GMEM resolve would spill past the line.
++    */
++   if (is_a5xx(screen) && screen->kgsl_dmabuf && !(handle->stride & 63))
++      rsc->layout.pitchalign = MIN2(rsc->layout.pitchalign, ffs(handle->stride) - 1);
++
+    if (rsc->layout.pitch0 < (prsc->width0 * rsc->layout.cpp) ||
+        fd_resource_pitch(rsc, 0) != rsc->layout.pitch0)
+       return false;

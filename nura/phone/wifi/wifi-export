@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+# The other way round than wifi-import: NetworkManager's networks (folder argv[1]) plus the wpa_supplicant file on stdin -> one wpa_supplicant file argv[2], for the start-up and for the time when Nura is stopped.
+# Prints only how many, never names or passwords.
+import sys,os,re,glob
+def unesc(v): return re.sub(r'\\(.)',lambda m:{'s':' ','n':'\n','t':'\t','r':'\r'}.get(m.group(1),m.group(1)),v)
+def ssid(v): return bytes(int(x) for x in v.strip(';').split(';')) if re.fullmatch(r'(\d{1,3};)+\d{0,3}',v) else unesc(v).encode()
+base=sys.stdin.read(); have=set(); n=bad=0; out=[]
+for m in re.finditer(r'^\s*ssid\s*=\s*(.*?)\s*$',base,re.M):
+    v=m.group(1); have.add(v[1:v.rindex('"')].encode() if v[:1]=='"' else v[2:v.rindex('"')].encode().decode('unicode_escape').encode('latin-1') if v[:2]=='P"' else bytes.fromhex(v))
+for f in sorted(glob.glob(os.path.join(sys.argv[1],'*'))):
+    d={}; g=''
+    for l in open(f,encoding='utf-8',errors='surrogateescape').read().split('\n'):
+        if l[:1]=='[': g=l.strip('[] ')
+        elif '=' in l and l[:1]!='#': k,v=l.split('=',1); d[g,k]=v
+    try:
+        if d.get(('connection','type')) not in ('wifi','802-11-wireless') or d.get(('wifi','mode'),'infrastructure')!='infrastructure' or d.get(('connection','autoconnect'))=='false': continue
+        s=ssid(d['wifi','ssid'])
+        if s in have: continue
+        o=['ssid='+s.hex(),'priority=%d'%max(0,int(d.get(('connection','autoconnect-priority'),0)))]
+        if d.get(('wifi','hidden'))=='true': o.append('scan_ssid=1')
+        k=d.get(('wifi-security','key-mgmt'))
+        if k is None: o.append('key_mgmt=NONE')
+        else:
+            p=unesc(d['wifi-security','psk']) # missing: the password is not stored here
+            if '\n' in p or not p: raise ValueError
+            if k=='wpa-psk': o+=['key_mgmt=WPA-PSK','psk='+(p if re.fullmatch('[0-9a-fA-F]{64}',p) else '"%s"'%p)]
+            elif k=='sae': o+=['key_mgmt=SAE','ieee80211w=2','sae_password="%s"'%p]
+            else: raise ValueError
+        out.append('network={\n\t'+'\n\t'.join(o)+'\n}\n'); have.add(s); n+=1
+    except (KeyError,ValueError): bad+=1
+os.umask(0o077); t=base.rstrip('\n')+'\n'+''.join(out)
+if not os.path.exists(sys.argv[2]) or open(sys.argv[2]).read()!=t:
+    with open(sys.argv[2]+'.new','w') as h: h.write(t)
+    os.replace(sys.argv[2]+'.new',sys.argv[2])
+print('%d networks for the start-up, %d of them from Settings%s'%(len(have),n,', %d without a stored password or not usable'%bad if bad else ''))

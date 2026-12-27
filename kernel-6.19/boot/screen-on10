@@ -1,0 +1,24 @@
+#!/bin/sh
+# Test 4: start the screen step by step. Every step is noted in the kernel log first, so a crash shows where it happened.
+# screen-on = all steps; screen-on 1 2 = only those. Steps: 1 display clocks, 2 +-5.5 V supplies, 3 backlight, 4 panel, 5 display.
+say() { echo "<5>htc10: screen: $*" > /dev/kmsg; echo "$*"; }
+p() { [ -n "$FAST" ] || sleep 1; } # by hand: a pause around each step, so the log is out before a possible crash
+step() { say "step $1: loading $2"; p; if modprobe $2; then say "step $1: done"; else say "step $1: FAILED"; exit 1; fi; p; }
+[ $# -gt 0 ] || set -- 1 2 3 4 5
+for n in "$@"; do case $n in
+  1) mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug; step 1 mmcc-msm8996
+     # The display's memory unit gave up waiting for its clocks 12 s after the start: try it again now.
+     [ -e /sys/bus/platform/devices/d00000.iommu/driver ] || { say "step 1: starting the display memory unit"; p; echo d00000.iommu > /sys/bus/platform/drivers_probe; }
+     [ -e /sys/bus/platform/devices/d00000.iommu/driver ] && say "display memory unit: ready" || { say "display memory unit: FAILED"; exit 1; }
+     # The graphics chip's memory unit. If it does not start, the screen comes up without the graphics chip.
+     [ -e /sys/bus/platform/devices/b40000.iommu/driver ] || { say "step 1: starting the graphics memory unit"; p; echo b40000.iommu > /sys/bus/platform/drivers_probe; }
+     [ -e /sys/bus/platform/devices/b40000.iommu/driver ] && say "graphics memory unit: ready" || say "graphics memory unit: FAILED";;
+  2) step 2 qcom-labibb-regulator; for r in /sys/class/regulator/regulator.*; do case $(cat $r/name) in lab|ibb) say "$(cat $r/name): $(cat $r/state) $(cat $r/microvolts)";; esac; done;;
+  3) step 3 qcom-wled; say "backlight: $(cat /sys/class/backlight/*/brightness 2>/dev/null) of $(cat /sys/class/backlight/*/max_brightness 2>/dev/null)";;
+  4) step 4 panel-htc-pme-hx8396c2;;
+  5) # Speed limit: the memory timing select must be 0 above 315 MHz (HTC's rule); no answer = the low limit.
+     m=315; case "$(rdreg 2>/dev/null)" in "7af004: "*0|"7af004: "*[2468ace]) m=510;; esac; say "timing select $(rdreg 2>/dev/null), graphics limit $m MHz"
+     if [ -e /sys/bus/platform/devices/b40000.iommu/driver ]; then step 5 "msm gpu_max_mhz=$m"; else step 5 "msm skip_gpu=1"; fi; n=0; while [ ! -e /dev/fb0 ] && [ $n -lt 15 ]; do sleep 1; n=$((n+1)); done
+     say "screen devices: $(ls /dev/dri 2>/dev/null | tr '\n' ' ')$(ls /dev/fb0 2>/dev/null)"; for c in /sys/class/drm/card*-*; do [ -e $c/status ] && say "${c##*/}: $(cat $c/status) $(head -n 1 $c/modes)"; done
+     echo "Waiting parts:"; cat /sys/kernel/debug/devices_deferred 2>/dev/null; [ -e /dev/fb0 ] || { say "no screen device"; exit 1; };;
+esac; done

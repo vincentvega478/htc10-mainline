@@ -1,0 +1,71 @@
+--- a/drivers/leds/leds-qpnp-rgb.c
++++ b/drivers/leds/leds-qpnp-rgb.c
+@@ -170,6 +170,7 @@
+ 	BLINK_64MS_ON_310MS_PER_2SEC,
+ 	BLINK_64MS_ON_2SEC_PER_2SEC,
+ 	BLINK_1SEC_PER_2SEC,
++	BLINK_BREATHE,
+ };
+ 
+ static u8 rgb_pwm_debug_regs[] = {
+@@ -2211,6 +2212,51 @@
+ }
+ 
+ 
++/* Slow fade up and down, run by the chip itself. Its table has 24 entries; 0-9 belong to the button lights. */
++#define BREATHE_LUT_START	10
++#define BREATHE_LUT_LEN		14
++
++static int led_breathe(struct qpnp_led_data *led)
++{
++	struct pwm_device *pwm = led->rgb_cfg->pwm_cfg->pwm_dev;
++	int top = led->rgb_cfg->pwm_cfg->pwm_coefficient * 100 / 255;
++	int last = BREATHE_LUT_LEN - 1;
++	int table[BREATHE_LUT_LEN];
++	int i, rc;
++	struct lut_params params = {
++		.start_idx = BREATHE_LUT_START,
++		.idx_len = BREATHE_LUT_LEN,
++		.ramp_step_ms = 90,
++		.lut_pause_hi = 200,
++		.lut_pause_lo = 600,
++		.flags = PM_PWM_LUT_LOOP | PM_PWM_LUT_RAMP_UP | PM_PWM_LUT_REVERSE |
++			PM_PWM_LUT_PAUSE_HI_EN | PM_PWM_LUT_PAUSE_LO_EN,
++	};
++
++	/* squared, because the eye is more sensitive to dim light */
++	for (i = 0; i <= last; i++)
++		table[i] = max(1, top * i * i / (last * last));
++
++	pwm_disable(pwm);
++	rc = pwm_lut_config(pwm, 640, table, params);
++	if (rc) {
++		LED_ERR("%s: %s fade table failed (%d)\n", __func__, led->cdev.name, rc);
++		return rc;
++	}
++	rc = qpnp_led_masked_write(led, RGB_LED_EN_CTL(led->base),
++		led->rgb_cfg->enable, led->rgb_cfg->enable);
++	if (rc) {
++		dev_err(&led->spmi_dev->dev, "Failed to write led enable reg\n");
++		return rc;
++	}
++	rc = pwm_enable(pwm);
++	/* turn on indicator workaround, QCOM HW bug*/
++	mdelay(10);
++	rc = pwm_enable(pwm);
++	led->status = BLINK;
++	return rc;
++}
++
+ static int lpg_blink(struct led_classdev *led_cdev, int val)
+ {
+ 	struct qpnp_led_data *led;
+@@ -2271,6 +2317,8 @@
+ 			led->status = OFF;
+ 		}
+ 		break;
++	case BLINK_BREATHE:
++		return led_breathe(led);
+ 	case BLINK_64MS_PER_2SEC:
+ 		pwm_disable(led->rgb_cfg->pwm_cfg->pwm_dev);
+ 		if (led->rgb_cfg->pwm_cfg->mode == RGB_MODE_PWM) {

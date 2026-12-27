@@ -1,0 +1,12 @@
+#!/bin/sh
+# Internal storage, READ ONLY (the kernel refuses every writing command). storage-on [mode: 0 slow, 1 HS200, 2 HS400]
+say() { echo "<5>htc10: storage: $*" > /dev/kmsg; echo "$*"; }
+M=${1:-0}; R=/sys/bus/platform/devices/7464900.mmc
+[ -d /sys/module/sdhci_msm ] && { grep -q mmcblk /proc/mounts && { say "still mounted: stopped"; exit 1; }; say "switching off first"; modprobe -r sdhci_msm; sleep 1; }
+say "loading mmc_block"; modprobe mmc_block || exit 1; say "loading sdhci_msm mode=$M"; sync; sleep 1
+modprobe sdhci_msm mode=$M || { say "FAILED"; exit 1; }
+n=0; while [ ! -e /sys/block/mmcblk0 ] && [ $n -lt 10 ]; do sleep 1; n=$((n+1)); done
+[ -e /sys/block/mmcblk0 ] || { say "no storage found"; exit 1; }; sleep 1
+C=/sys/block/mmcblk0; say "found $(cat $C/device/name), $(( $(cat $C/size) / 2048 )) MB, $(ls -d $C/mmcblk0p* | wc -l) partitions, read only: $(cat $C/ro)"
+b=0; for p in $C $C/mmcblk0p*; do [ "$(cat $p/ro)" = 1 ] || { b=$((b+1)); echo "not read only: $p"; }; done; say "parts that are not read only: $b"
+mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug; grep -E "clock|timing|bus width|signal" /sys/kernel/debug/mmc0/ios

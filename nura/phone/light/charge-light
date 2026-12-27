@@ -1,0 +1,25 @@
+#!/bin/sh
+# The small light at the top: slowly pulsing amber while charging, steady green when full, off when unplugged. Same as on the old system. Runs outside Nura, started by "start".
+# Off: touch /nura/htc10/light/off    Brightness 1-511: echo 200 > /nura/htc10/light/level    (both are picked up within 3 s)
+H=$(dirname "$0"); B=${1:-/sys/class/power_supply/battery}; L=${2:-/sys/class/leds}; A=$L/amber:status; G=$L/green:status
+[ -d $A ] && [ -d $G ] || { echo "no light found"; exit 1; }
+# During the start the light has other meanings (init): wait until Nura is up. If it does not come up, the fast amber blinking of init stays.
+if [ -z "$1" ]; then n=0; while [ -z "$(pidof phoc)" ]; do n=$((n+1)); [ $n -gt 90 ] && exit; sleep 2; done; sleep 5; fi
+
+put() { [ "$(cat $1/trigger | grep -o '\[.*\]')" = "[none]" ] || echo none > $1/trigger; echo $2 > $1/brightness; }
+pulse() { # about 4 s; the eye sees dark steps more, so it climbs slowly at the bottom. The kernel does the fading by itself.
+  put $G 0; echo pattern > $A/trigger; echo "0 600 $((v/12)) 500 $((v/3)) 600 $v 300 $v 600 $((v/3)) 500 $((v/12)) 600 0 400" > $A/pattern; }
+trap 'put $A 0; put $G 0; exit 0' TERM INT
+old=
+while :; do
+  s=; c=0; v=; read -r s < $B/status; read -r c < $B/capacity; read -r v 2>/dev/null < $H/level; case $v in ''|*[!0-9]*) v=511;; esac; [ $v -gt 511 ] && v=511
+  case $s in Full) new=full;; Charging) [ "${c:-0}" -ge 100 ] && new=full || new=charging;; *) new=off;; esac
+  [ -e $H/off ] && new=off
+  # Also put it back if something else has switched the light over in the meantime.
+  t=$(grep -o '\[.*\]' $A/trigger); case $new in charging) [ "$t" = "[pattern]" ] || old=;; full) [ "$(cat $G/brightness)" = $v ] || old=;; esac
+  if [ "$new $v" != "$old" ]; then
+    case $new in charging) pulse;; full) put $A 0; put $G $v;; off) put $A 0; put $G 0;; esac
+    old="$new $v"; echo "$(date -u '+%F %T') $new ($s, $c %)"
+  fi
+  sleep 3 & wait $!
+done

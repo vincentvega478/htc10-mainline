@@ -1,0 +1,28 @@
+#!/bin/sh
+# Runs at every start of the phone, from nura-boot, once p63 is mounted on /nura. Can be changed without flashing.
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; H=/nura/htc10; S=1401600; F=1555200; KV=
+touch /run/stay # no automatic restart after 15 minutes
+# More computers that may log in on port 2222: one public key per line in $H/ssh-keys (/root lives in memory and starts with the image's own keys). Delete a line there to lock that computer out from the next start on.
+A=/root/.ssh/authorized_keys; [ -s $H/ssh-keys ] && while read -r t k r; do [ -z "$k" ] || grep -qF "$k" $A || echo "$t $k $r" >> $A; done < $H/ssh-keys
+case $(uname -r) in
+*-test13) KV=13
+ insmod $H/touchfast.ko # read 80 instead of 1658 bytes per touch: 2 ms instead of 41
+ insmod $H/htcbatt.ko;; # battery charge and charging sign, only reads the power chip
+*-test14) KV=14; S=1478400; F=1824000 # its clock driver no longer gets stuck at half speed
+ modprobe htcbatt || insmod "$(find /lib/modules -name htcbatt.ko | head -1)"
+ insmod $H/htccap.ko # the two touch buttons below the screen: app overview and back
+ insmod $H/htclights.ko # their lights, on while the screen is on; level 0..255: /sys/class/leds/white:buttons/brightness
+ insmod $H/htcvib.ko # the vibration motor, never above HTC's voltage; patterns: /nura/usr/share/feedbackd/themes/htc,pme.json (copy: $H/vibration)
+ touch /run/gl-ok;; # its graphics driver keeps shared memory right: programs may draw with the graphics chip
+esac
+[ -e $H/marks-check ] && sh $H/marks-check # after a clean restart in the middle of a start
+# Faster cores. The mark stays if the phone crashes on the way: then the next start leaves the speed alone. Remove $H/speed-trying to try again.
+if [ -n "$KV" ] && [ ! -e $H/speed-trying ]; then
+ date > $H/speed-trying; sync; C=/sys/devices/system/cpu/cpufreq
+ sh $H/cpu-speed clocks && sh $H/cpu-speed control && sh $H/cpu-speed fast && {
+  echo $S > $C/policy0/scaling_max_freq; echo performance > $C/policy0/scaling_governor
+  echo $F > $C/policy2/scaling_max_freq; echo performance > $C/policy2/scaling_governor; } > /run/speed.log 2>&1
+ (sleep 90; rm -f $H/speed-trying; sync) &
+fi
+[ -e $H/light/charge-light ] && setsid sh $H/light/charge-light >/run/charge-light.log 2>&1 </dev/null & # small light at the top: amber charging, green full
+sh $H/nura-start gpu 3.5 # the size the user wants; 3 is about 10% smoother but everything is smaller

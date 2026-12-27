@@ -1,0 +1,16 @@
+--- a/drivers/input/touchscreen/synaptics_dsx_htc/synaptics_dsx_core.c
++++ b/drivers/input/touchscreen/synaptics_dsx_htc/synaptics_dsx_core.c
+@@ -5204,8 +5204,11 @@
+ 		offmode_charging_flag = 1;
+ 	}
+ #else
+-	if ((strcmp(htc_get_bootmode(), "offmode_charging") == 0)
+-		|| (strcmp(htc_get_bootmode(), "recovery") == 0)) {
++	/*
++	 * Linux is started from the recovery partition here, so keep touch
++	 * working in recovery mode. The firmware updater still skips it.
++	 */
++	if (strcmp(htc_get_bootmode(), "offmode_charging") == 0) {
+ 		pr_info("%s mode. Set touch chip to sleep mode and skip touch driver probe\n", htc_get_bootmode());
+ 		synaptics_rmi4_sensor_sleep(rmi4_data);
+ 		retval = -ENODEV;

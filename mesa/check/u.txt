@@ -1,0 +1,16 @@
+_ITM_deregisterTMCloneTable
+_ITM_registerTMCloneTable
+__cxa_finalize
+__deregister_frame_info
+__register_frame_info
+__stack_chk_fail
+__stack_chk_guard
+calloc
+dlclose
+dlopen
+dlsym
+free
+gbm_create_device
+gbm_device_destroy
+malloc
+strstr

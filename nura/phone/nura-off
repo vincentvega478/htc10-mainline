@@ -1,0 +1,6 @@
+#!/bin/sh
+# Close Nura and the storage cleanly. nura-off [restart]
+export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; cp /nura/htc10/nura-stop /run/nura-stop; cd /
+sh /run/nura-stop >/dev/null 2>&1; sync; for m in $(awk '$2 ~ "^/nura/"{print $2}' /proc/mounts | sort -r); do umount $m || umount -l $m; done
+umount /nura && storage-write off && echo "storage closed cleanly" || { echo "still in use, saved but not closed"; sync; mount -o remount,ro /nura; }
+[ "$1" = restart ] && { sync; reboot -f; }; exit 0

@@ -1,0 +1,34 @@
+/dts-v1/;
+/plugin/;
+/*
+ * Sensor processor (SLPI) for the running test 14. Numbers are the phandles of its board file: 0x01 interrupts,
+ * 0x11 mailbox, 0x1d rpm clocks, 0x29 rpm power, 0x5a/0x5c slpi signals in/out, 0x5b slpi memory (90800000).
+ */
+/ {
+	fragment@0 {
+		target-path = "/soc@0";
+		__overlay__ {
+			slpi-htc@1c00000 {
+				compatible = "qcom,msm8996-slpi-pil";
+				reg = <0x1c00000 0x4000>;
+				interrupts-extended = <0x01 0 390 1>, <0x5a 0 1>, <0x5a 1 1>, <0x5a 2 1>, <0x5a 3 1>;
+				interrupt-names = "wdog", "fatal", "ready", "handover", "stop-ack";
+				clocks = <0x1d 0>;
+				clock-names = "xo";
+				memory-region = <0x5b>;
+				qcom,smem-states = <0x5c 0>;
+				qcom,smem-state-names = "stop";
+				power-domains = <0x29 5>;
+				power-domain-names = "ssc_cx";
+				firmware-name = "htc10-slpi/slpi.mdt";
+				smd-edge {
+					interrupts = <0 176 1>;
+					label = "dsps";
+					mboxes = <0x11 25>;
+					qcom,smd-edge = <3>;
+					qcom,remote-pid = <3>;
+				};
+			};
+		};
+	};
+};

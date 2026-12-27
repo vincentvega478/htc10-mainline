@@ -1,0 +1,12 @@
+/* Nura on the HTC 10: soft shadows are slow to draw on this graphics chip. Goes in /home/user/.config/gtk-4.0/gtk.css; delete it to get them back. */
+
+/* The edge of a sliding page. Back: 30 pictures a second with it, 45 without. The dimming stays. */
+navigation-view > shadow, navigation-split-view > shadow { background: none; box-shadow: none; }
+
+/* The rounded white cards. Scrolling the About page: 22 pictures a second with it, 53 without (even a thin line: 39).
+   A slightly darker page behind them makes them stand out instead; that costs nothing. */
+.card, list.content, list.boxed-list, list.boxed-list-separate > row { box-shadow: none; }
+@media (prefers-color-scheme: light) { :root { --window-bg-color: #ededf1; } }
+
+/* The back button in title bars: wider, easier to hit with a thumb. */
+button.back { min-width: 48px; }

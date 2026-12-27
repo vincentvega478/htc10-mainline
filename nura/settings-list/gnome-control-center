@@ -1,0 +1,7 @@
+#!/bin/sh
+# Settings with our helper: opens on its main list, keeps drawings, gets shaders ready ahead of time (see settings-list.c and shaders-ahead.c), and mimalloc, which hands out memory faster than musl.
+# Both are only used if they are there; without them it starts as usual.
+L=/usr/local/lib/settings-list.so; M=/usr/lib/libmimalloc.so.3; P=
+[ -e $L ] && P=$L; [ -e $M ] && P=$P${P:+:}$M
+[ -n "$P" ] && export LD_PRELOAD=$P
+exec /usr/bin/gnome-control-center "$@"

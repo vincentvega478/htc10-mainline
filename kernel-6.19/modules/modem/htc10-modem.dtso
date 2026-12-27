@@ -1,0 +1,16 @@
+/dts-v1/;
+/plugin/;
+/*
+ * Modem processor (for GPS) for the running test 14. Everything is already in its board file (memory, clocks, power),
+ * only switched off, and the supply of its clock generator is missing: PM8994 l12, phandle 0x1c, 1.8 V, as in HTC's file.
+ */
+/ {
+	fragment@0 {
+		target-path = "/soc@0/remoteproc@2080000";
+		__overlay__ {
+			pll-supply = <0x1c>;
+			firmware-name = "htc10/mba.mbn", "htc10/modem.mdt";
+			status = "okay";
+		};
+	};
+};

@@ -1,0 +1,35 @@
+backlight: qcom-wled: do not enable the OVP interrupt twice when the bootloader left the module on
+
+Base: msm8996-mainline/linux, branch msm8996-stable-6.19.y, commit 1aed438cb5f49d7a61593f764d4a82f83b14114f (6.19.5)
+
+diff --git a/drivers/video/backlight/qcom-wled.c b/drivers/video/backlight/qcom-wled.c
+--- a/drivers/video/backlight/qcom-wled.c
++++ b/drivers/video/backlight/qcom-wled.c
+@@ -1627,7 +1627,6 @@
+ 				  struct platform_device *pdev)
+ {
+ 	int rc;
+-	u32 val;
+ 
+ 	wled->ovp_irq = platform_get_irq_byname(pdev, "ovp");
+ 	if (wled->ovp_irq < 0) {
+@@ -1645,14 +1644,11 @@
+ 		return 0;
+ 	}
+ 
+-	rc = regmap_read(wled->regmap, wled->ctrl_addr +
+-			 WLED3_CTRL_REG_MOD_EN, &val);
+-	if (rc < 0)
+-		return rc;
+-
+-	/* Keep OVP irq disabled until module is enabled */
+-	if (!(val & WLED3_CTRL_REG_MOD_EN_MASK))
+-		disable_irq(wled->ovp_irq);
++	/*
++	 * Keep OVP irq disabled until this driver enables the module, also when
++	 * the bootloader left it on: wled_module_enable() enables the irq.
++	 */
++	disable_irq(wled->ovp_irq);
+ 
+ 	return 0;
+ }

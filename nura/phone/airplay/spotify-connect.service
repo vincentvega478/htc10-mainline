@@ -1,0 +1,13 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<!-- Spotify Connect "HTC 10": spotifyd's own announcer does not get through next to avahi, so avahi announces it (spotifyd listens on 5354, see nura-start) -->
+<service-group>
+  <name>HTC 10</name>
+  <service>
+    <type>_spotify-connect._tcp</type>
+    <port>5354</port>
+    <txt-record>VERSION=1.0</txt-record>
+    <txt-record>CPath=/</txt-record>
+    <txt-record>Stack=SP</txt-record>
+  </service>
+</service-group>

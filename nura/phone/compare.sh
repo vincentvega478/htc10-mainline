@@ -1,0 +1,5 @@
+# compare.sh MODE "ENV": restart Nura that way; swipe rate, processor use, and how long the calculator takes to open
+export PATH=/usr/local/bin:$PATH; cd /nura/htc10; echo "$2" > /nura/etc/nura-env; sh nura-stop >/dev/null 2>&1; sh nura-start $1 3.5 >/dev/null; sleep 11; cp tap.py /nura/tmp/; T="chroot /nura env NOWATCH=1 python3 /tmp/tap.py"
+irq() { awk '/gpu/{print $2+$3}' /proc/interrupts; }; pj() { for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = "$1" ] && awk '{print $14+$15}' $d/stat; done; }; up() { cut -d' ' -f1 /proc/uptime; }
+$T tap 170 560 >/dev/null 2>&1 & a=$(up); l=-1; same=0; while [ $same -lt 6 ]; do sleep .25; n=$(pj gnome-calculato); [ -n "$n" ] && [ "$n" = "$l" ] && same=$((same+1)) || same=0; l=$n; [ $(awk "BEGIN{print ($(up)-$a>14)}") = 1 ] && break; done; o=$(awk "BEGIN{printf \"%.1f\", $(up)-$a-1.5}"); wait
+i=$(irq); p=$(pj phoc); $T swipe 720 2550 720 900 4000 >/dev/null 2>&1; echo "$1 [$2]: calculator settled after $o s ($l ticks), swipe $(( ($(irq)-i)*10/45 )) pictures/s, phoc $(( ($(pj phoc)-p)*10 )) ms"
